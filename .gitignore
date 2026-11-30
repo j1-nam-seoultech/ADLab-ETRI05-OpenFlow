@@ -1,0 +1,16 @@
+# Everything generated from the ETRI PDK stays local
+build/
+release/
+*.zip
+*.lib
+*.lef
+*.gds
+*.cdl
+*.spice
+*.sp
+*.mag
+*.db
+*.def
+corner_cache/
+__pycache__/
+*.pyc

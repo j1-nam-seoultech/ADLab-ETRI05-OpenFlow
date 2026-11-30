@@ -1,0 +1,4 @@
+klayout>=0.28
+reportlab>=4.0
+pypdf>=4.0
+Pillow>=10.0
