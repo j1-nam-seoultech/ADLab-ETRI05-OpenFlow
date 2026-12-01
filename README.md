@@ -20,7 +20,7 @@ Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.0/` and
 
 | Folder | Content |
 |---|---|
-| `lef/` `lib/` `gds/` | the ETRI LEF, TT Liberty and GDS, plus **SS (4.5 V, 85 °C) and FF (5.5 V, −40 °C) Liberty** derived by this tool |
+| `lef/` `lib/` `gds/` | the ETRI LEF, TT Liberty and GDS, plus **25 PVT Liberty files** (TT/SS/FF/SF/FS × 4.5–5.5 V × −40–85 °C) derived by this tool |
 | `spice/` | ngspice netlists (schematic with ACM=2 junction geometry made explicit, ETRI PEX copies), ETRI model cards, a functional testbench per cell |
 | `verilog/` | functional models with pin names aligned to the other views |
 | `magic/` `netgen/` | a magic technology file filled from your ETRI layer map and DRC deck, `.mag` cells, an LVS setup |
@@ -43,11 +43,11 @@ Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.0/` and
 ## Run
 
 ```bash
-python3 scripts/build_package.py --pdk /path/to/ETRI_500nm --jobs 16
+python3 scripts/build_package.py --pdk /path/to/ETRI_500nm --jobs 44
 ```
 
-About 2–4 minutes; the SS/FF characterization runs ~16,000 short ngspice simulations in parallel and is
-cached in `build/corner_cache/` for the next run. Results: `build/ETRI05_12T_openflow_v1.0/README.md`.
+The first run takes about an hour with `--jobs 44` (the 25-PVT characterization runs several hundred thousand short ngspice
+simulations in parallel); it is cached in `build/corner_cache/` and later runs take a few minutes. Results: `build/ETRI05_12T_openflow_v1.0/README.md`.
 
 ## What the builder checks
 
@@ -60,16 +60,20 @@ cached in `build/corner_cache/` for the next run. Results: `build/ETRI05_12T_ope
 - magic extraction vs schematic with netgen (cells that differ only by series-stack input order or split
   gates are reported as such; the ETRI Calibre deck accepts them with gate recognition);
 - with ADLab Sim: the example DEF read back in KLayout and XORed with the routed GDS, and read in magic;
-- SS/FF Liberty: SS ≥ TT ≥ FF on the delay/transition tables, readable by OpenSTA and Yosys.
+- PVT Liberty: the ngspice TT reference reproduces the ETRI TT tables (delays and timing checks); SS ≥ TT ≥ FF
+  at every V/T; all 25 files read by OpenSTA and Yosys; example STA over the 25 corners.
 
-## How the SS/FF Liberty files are made
+## How the PVT Liberty files are made
 
-The kit ships TT only. For every point of every delay/transition table the ETRI PEX netlist of the cell is
-simulated in ngspice with the ETRI TT and SS/FF corner models; the corner value is the ETRI TT value ×
-ngspice(corner)/ngspice(TT) (an additive difference where the simulated delay is under 0.3 ns).
-Combinational arcs (all sensitizing side inputs, worst kept), clock-to-Q, latch D→Q, set/reset and input
-capacitance are simulated; timing checks and tri-state arcs use one factor per cell, internal power scales
-with (V/5 V)², leakage stays at TT. These are engineering estimates, not foundry sign-off data.
+The kit ships TT (5.0 V, 25 °C) only. For every point of every delay/transition table the ETRI PEX netlist of
+the cell is simulated in ngspice with the ETRI corner models, at the TT reference and at each of 25 PVT points;
+the corner value is the ETRI TT value × ngspice(corner)/ngspice(TT) (an additive difference where the simulated
+value is under 0.3 ns). The simulation follows the ETRI tables (the side-input state that ETRI used, the output
+pin capacitance included in the three-state load index). Setup, hold, recovery and removal are measured the
+same way (10 % clock-to-Q push-out for setup/recovery), which reproduces the ETRI TT values at TT. Three-state
+enable/disable and the DFFSR non-sequential checks use one factor per cell, internal power scales with
+(V/5 V)², leakage stays at TT. These are engineering estimates, not foundry sign-off data. The full
+characterization takes about an hour on 44 cores and is cached in `build/corner_cache/`.
 
 ## Layout of this repository
 

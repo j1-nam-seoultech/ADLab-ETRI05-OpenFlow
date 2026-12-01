@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import sys
@@ -208,6 +209,21 @@ for c in tt ss_4p50v_85c ff_5p50v_m40c; do
   fi
 done
 grep -E "^worst" sta_*.rpt
+# All 25 PVT corners: post-P&R with the typical SPEF when available, else pre-layout.
+mkdir -p pvt
+: > pvt_summary.txt
+for lib in ../../lib/{stem}_*.lib; do
+  c=$(basename "$lib" .lib); c=${{c#{stem}_}}
+  [ "$c" = tt ] && continue
+  export LIB=$lib
+  if [ -f {top}_pnr.v ] && [ -f {top}_typical.spef ]; then
+    SPEF={top}_typical.spef $STA -no_splash -exit sta_post.tcl > pvt/$c.rpt
+  else
+    SPEF= $STA -no_splash -exit sta_pre.tcl > pvt/$c.rpt
+  fi
+  echo "$c $(grep -E '^worst' pvt/$c.rpt | tr '\n' ' ')" >> pvt_summary.txt
+done
+sort -k5 -n pvt_summary.txt | head -3
 """
 
 
@@ -243,6 +259,18 @@ def example_open_flow(ex_dir: Path, pnr_dir: Path, lib_name: str, spef_dir: "Pat
                 "worst_hold_slack_ns": _f(r"^worst hold slack\s+(-?[0-9.]+)", txt),
                 "parasitics": (re.search(r"^parasitics: (.*)$", txt, re.M) or [None, None])[1],
                 "warnings": len(re.findall(r"^Warning", txt, re.M))}
+    pvt = {}
+    summ = ex_dir / "pvt_summary.txt"
+    if summ.exists():
+        for line in summ.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"(\S+) worst setup slack (-?[0-9.]+)\s+worst hold slack (-?[0-9.]+)", line)
+            if m:
+                pvt[m.group(1)] = {"setup": float(m.group(2)), "hold": float(m.group(3))}
+    if pvt:
+        ws = min(pvt.items(), key=lambda x: x[1]["setup"])
+        wh = min(pvt.items(), key=lambda x: x[1]["hold"])
+        out["pvt"] = {"corners": len(pvt), "spef": "typical" if pnr_dir is not None else None,
+                      "worst_setup": [ws[0], ws[1]["setup"]], "worst_hold": [wh[0], wh[1]["hold"]], "all": pvt}
     stat = (ex_dir / "synth.log").read_text(encoding="utf-8", errors="replace")
     m = re.search(r"Chip area for (?:top )?module.*?:\s*([0-9.]+)", stat)
     out["yosys_chip_area_um2"] = float(m.group(1)) if m else None
@@ -273,12 +301,46 @@ def magic_def_read(pkg: Path, def_path: Path, work: Path) -> dict:
 # ------------------------------------------------------------------ README
 def _xyce_row(qa: dict) -> str:
     x = qa["corners"].get("xyce", {})
-    if not x.get("ss"):
+    if not x.get("all"):
         return ""
-    return ("| SS/FF k-factors vs ADLab's earlier Xyce measurements (same PEX/models, other simulator) | "
-            f"SS: mean {x['ss']['mean_abs_pct']:.1f} %, 95th pct {x['ss']['p95_abs_pct']:.1f} % · FF: mean "
-            f"{x['ff']['mean_abs_pct']:.1f} %, 95th pct {x['ff']['p95_abs_pct']:.1f} % ({x['ss']['points']} points "
-            "per corner) |\n")
+    w = max(x["corners"].items(), key=lambda kv: kv[1]["mean_abs_pct"])
+    return ("| PVT delay k-factors vs ADLab's Xyce PVT bundle (same PEX/models, other simulator; 28 combinational "
+            f"cells, 2×2 points) | all 25 corners: mean {x['all']['mean_abs_pct']:.1f} %, 95th pct "
+            f"{x['all']['p95_abs_pct']:.1f} % ({x['all']['points']} points); largest corner mean {w[0]} "
+            f"{w[1]['mean_abs_pct']:.1f} % |\n")
+
+
+def _pct(d):
+    return "n/a" if not d else f"mean {d['mean_signed_pct']:+.1f} % (|·| {d['mean_abs_pct']:.1f} %, 95th pct {d['p95_abs_pct']:.1f} %)"
+
+
+def _pvt_rows(qa: dict) -> str:
+    c = qa["corners"]
+    tv, cv = c.get("tt_vs_etri", {}), c.get("constraints_vs_etri", {})
+    tools = c["tools"]
+    warn = sum(v["opensta_warnings"] for v in tools.values())
+    ncell = sorted({v["opensta_cells"] for v in tools.values()})
+    yok = all(v["yosys_ok"] for v in tools.values())
+    ex = qa["example"].get("pvt")
+    rows = (f"| PVT Liberty: ngspice points measured (delay/transition tables) | {c['measured_points']} / "
+            f"{c['planned_points']} ({c['groups']} arc/state/corner groups, 26 conditions) |\n"
+            f"| ngspice reference (TT 5 V 25 °C, ETRI side-input state) vs ETRI TT, every table point | delay: "
+            f"combinational {_pct(tv.get('delay_comb'))}, sequential {_pct(tv.get('delay_seq'))}; transition: "
+            f"combinational {_pct(tv.get('transition_comb'))}; input pin C {_pct(tv.get('pin_capacitance'))} |\n"
+            f"| ngspice timing checks (10 % clock-to-Q push-out for setup/recovery) vs ETRI TT, all 5×5 points | "
+            f"{len(cv.get('tables', {}))} tables, worst |difference| {cv.get('worst_abs_diff_ns')} ns "
+            "(per table in `qa_summary.json`) |\n"
+            f"| Process order SS ≥ TT ≥ FF at each of the 5 V/T points | delay {c['order']['delay'][0]}/"
+            f"{c['order']['delay'][1]} points; output transition {c['order']['transition'][0]}/"
+            f"{c['order']['transition'][1]} (the exceptions are small, mostly fall transitions) |\n"
+            f"{_xyce_row(qa)}"
+            f"| 25 PVT Liberty read by OpenSTA / Yosys | {', '.join(map(str, ncell))} cells each, {warn} OpenSTA warnings, "
+            f"Yosys {'ok' if yok else 'FAIL'} |\n")
+    if ex:
+        rows += (f"| Example STA over the 25 PVT corners ({'post-P&R, typical SPEF' if ex['spef'] else 'pre-layout'}) | "
+                 f"worst setup {ex['worst_setup'][1]} ns at {ex['worst_setup'][0]}; worst hold {ex['worst_hold'][1]} ns "
+                 f"at {ex['worst_hold'][0]} (`examples/{EXAMPLE}/pvt_summary.txt`) |\n")
+    return rows
 
 
 def _def_rows(qa: dict) -> str:
@@ -324,7 +386,7 @@ def _wire_rows(qa: dict) -> str:
     if "spef" not in qa:
         return "| Wire parasitics (SPEF, OpenROAD RC) | not built (needs ADLab Sim for the routed example) |\n"
     sp, ex = qa["spef"], qa["example"]
-    nets = ", ".join(f"{c} {v['nets']}" for c, v in sp.items())
+    nets = ", ".join(f"{c} {v['nets']}" for c, v in sp.items() if isinstance(v, dict))
     warn = sum(ex.get(k, {}).get("warnings", 0) for k in ex if k.startswith("post") and not k.startswith("post_nowire"))
     cmp = []
     for c, sfx in (("tt", ""), ("ss_4p50v_85c", "_ss_4p50v_85c"), ("ff_5p50v_m40c", "_ff_5p50v_m40c")):
@@ -368,7 +430,7 @@ Built by ADLab on {dt.date.today().isoformat()} from the ETRI kit `{KIT_NAME}`.
 | Folder | Files | Use with |
 |---|---|---|
 | `lef/` | `{SRC['tech_lef'].name}`, `{SRC['std_lef'].name}` (ETRI originals) | OpenROAD/qflow/any LEF reader, magic `lef read`, KLayout |
-| `lib/` | `{SRC['lib_tt'].name}` (ETRI original, TT 5.0 V 25 °C, NLDM); `…_std_ss_4p50v_85c.lib`, `…_std_ff_5p50v_m40c.lib` (derived by ADLab, see below) | Yosys `dfflibmap`/`abc`, OpenSTA |
+| `lib/` | `{SRC['lib_tt'].name}` (ETRI original, TT 5.0 V 25 °C, NLDM); 25 PVT files `…_std_<tt/ss/ff/sf/fs>_<4p50/5p00/5p50>v_<m40/27/85>c.lib` (derived by ADLab, see below) | Yosys `dfflibmap`/`abc`, OpenSTA |
 | `gds/` | `{SRC['gds'].name}`, `{SRC['layermap'].name}` | KLayout, magic `gds read`, stream-out merge |
 | `spice/` | `{LIB_SHORT}.spice` (ngspice), `{LIB_SHORT}.cdl` (ETRI CDL + fillers), `pex/*.pex.spice`, `models/`, `tb/` | ngspice, Xyce, netgen |
 | `verilog/` | `{LIB_SHORT}.v` (functional models, pin names fixed) | Yosys, Icarus/Verilator simulation |
@@ -421,10 +483,7 @@ Pin order: schematic netlist = CDL order; PEX netlist = order on its `.subckt` l
 | magic `lef read` of both LEF files | {qa['drc'].get('_lef_errors')} errors |
 {_def_rows(qa)}| Yosys synthesis + OpenSTA on the example (20 ns clock, ideal clock) | {_sta_line(qa['example'])} |
 {_wire_rows(qa)}
-| SS/FF Liberty: ngspice points measured | {qa['corners']['measured_points']} / {qa['corners']['planned_points']} (TT, SS, FF; {qa['corners']['groups']} arc/condition groups) |
-| SS/FF Liberty: SS ≥ TT ≥ FF on every delay/transition table point | {qa['corners']['order']['ordered']}/{qa['corners']['order']['points']} points |
-{_xyce_row(qa)}| SS/FF Liberty read by OpenSTA / Yosys | {', '.join(f"{k.split('_std_')[1][:-4]}: {v['opensta_cells']} cells, {v['opensta_warnings']} warnings, yosys {'ok' if v['yosys_ok'] else 'FAIL'}" for k, v in qa['corners']['tools'].items())} |
-
+{_pvt_rows(qa)}
 Notes
 - **Verilog fixes.** The ETRI Verilog used `E` for the tri-state enable and `G` for the latch clock, while
   LEF, Liberty, CDL and GDS use `EN` and `CLK`: {'; '.join(fixes)}.
@@ -448,38 +507,49 @@ wire as ideal. This package adds:
   the RC corner) and the net capacitance from ADLab's native extraction with the ETRI Assura ICT files of the
   same corner, spread over the tree by wire length. `run.sh` uses typical with TT, worst with SS and best
   with FF; `sta_post_nowire_*.rpt` are the same runs without wires.
-- **`openroad/etri05_rc_<corner>.tcl`** — `set_layer_rc` for MET1–MET3 and VIA1–VIA2 from the ETRI Design Rule
-  v1.1 electrical targets (p.41 sheet/via resistance min/typ/max, p.42 capacitance — typical only),
-  for OpenROAD's `estimate_parasitics`. Coupling between neighbouring wires is not modelled there.
+- **`openroad/etri05_rc_<corner>.tcl`** — `set_layer_rc` for MET1–MET3 and VIA1–VIA2 per ETRI Assura ICT corner,
+  for OpenROAD's `estimate_parasitics`: each metal extracted by ADLab's straight-wire PEX at the default
+  width, C per µm = ground C next to a neighbour + coupling to two neighbours at routing-pitch spacing
+  (isolated C in a comment); via R from the Design Rule p.41.
 
 Notes: ADLab's built-in STA and OpenSTA differ in absolute slack on the same netlist even without wires
 (slew propagation and constraint handling); compare wire effects within one tool. At 0.5 µm the wires
-of this small example add little delay — the SPEF matters for long nets and large designs. The net
-capacitance of the best/worst SPEF comes from the ETRI ICT file of that corner as read by ADLab's
-extraction (totals in `qa/qa_summary.json` → `spef`); in this example it is not ordered best < typical <
-worst. The reason was not investigated; the resistance follows the ETRI min/typ/max sheet values.
+of this small example add little delay — the SPEF matters for long nets and large designs.
 
-## SS and FF Liberty (derived by ADLab)
+Capacitance corners: ADLab's native extraction calibrates only the typical ICT to the ETRI Design Rule p.42
+table; for best/worst it uses an uncalibrated ICT parallel-plate estimate that comes out about 60 % lower.
+The best/worst SPEF and OpenROAD files therefore use calibrated typical C × estimate(corner) /
+estimate(typical) (the estimate re-run on a copy of the typical ICT), which gives best < typical < worst
+within a few percent. Totals and ratios are in `qa/qa_summary.json` → `spef`.
 
-ETRI supplies only the TT Liberty. The SS (4.5 V, 85 °C) and FF (5.5 V, −40 °C) files are derived from it:
+## PVT Liberty (derived by ADLab)
+
+ETRI supplies only the TT Liberty (5.0 V, 25 °C). The package adds 25 PVT files — MOS corner TT, SS, FF, SF,
+FS × (4.5 V, −40 °C), (4.5 V, 85 °C), (5.0 V, 27 °C), (5.5 V, −40 °C), (5.5 V, 85 °C) — all made the same way:
 
 - every point of every delay/transition table is simulated in ngspice on the ETRI PEX netlist with the ETRI
-  corner models (`05cmos_mosfet_corner.lib`, sections TT / SS / FF), at TT (5.0 V, 25 °C) and at the corner;
-- corner value = ETRI TT value × ngspice(corner) / ngspice(TT); where the simulated TT value is below
-  0.3 ns (fast-input points where the delay is near zero) the difference ngspice(corner) − ngspice(TT) is
-  added instead of a ratio;
-- simulated arcs: all combinational arcs (every sensitizing side-input vector, the larger value kept, as
-  the ETRI tables do), clock-to-Q, latch D→Q, DFFSR clear and preset; input pin capacitance is scaled by the
-  simulated charge ratio;
-- scaled with one factor per cell: tri-state enable/disable tables (the cell's A→Y ratio), timing checks
-  (setup/hold/recovery/removal — the cell's clock-to-Q ratio), internal power ((V/5 V)²);
+  corner models (`05cmos_mosfet_corner.lib`), at the reference (TT, 5.0 V, 25 °C = the ETRI TT condition)
+  and at each PVT point; corner value = ETRI TT value × ngspice(corner) / ngspice(reference), or + the
+  difference where the reference value is below 0.3 ns;
+- the measurement follows the ETRI tables: for a combinational arc with several sensitizing side-input
+  states, the state whose reference delay best matches the ETRI TT table is used (ETRI characterizes one
+  state per arc); for the three-state outputs the table load index includes the output pin capacitance
+  (0.154 / 0.224 pF), so the external load is index − pin capacitance;
+- timing checks (setup, hold, recovery, removal of DFFPOSX1, DFFNEGX1, DFFSRX1, LATCHX1) are measured in
+  ngspice too: setup/recovery = smallest separation with ≤ 10 % clock-to-Q push-out, hold/removal = smallest
+  separation that keeps the stored value (latch setup: stored value). This reproduces the ETRI TT tables
+  (see the check above). The reference is measured at all 5×5 points, the PVT corners at 3×3 points (the
+  ratios in between are interpolated); the corner tables use the same ratio / difference rule;
+- one factor per cell: three-state enable/disable (the cell's A→Y ratio) and the DFFSRX1 non-sequential
+  R/S checks (clear/preset ratio); internal power (V/5 V)²; input pin capacitance by the simulated charge ratio;
 - leakage is left at the TT value: the ngspice device leakage of these models is below 0.1 pA, under the
-  simulator's numerical floor, so no corner trend can be extracted from them;
-- the ETRI model file notes that temperature parameters are preliminary; the 85 °C / −40 °C effect comes
-  from the temperature coefficients present in the cards.
+  simulator's numerical floor;
+- the ETRI model file notes that temperature parameters are preliminary; the temperature effect comes from
+  the coefficients present in the cards.
 
-Use them for multi-corner STA and hold/setup screening; they are not ETRI sign-off data. Re-run with
-`scripts/build_corners.py --force` in the ADLab project (about 1 minute on 48 cores).
+Use them for multi-corner STA; they are not ETRI sign-off data. ADLab's earlier Xyce PVT set (used for
+its RV32I chip STA) is not shipped: its timing checks were measured on a 0.25 ns step and read 0.3–0.8 ns
+below the ETRI setup values. Re-run with `scripts/build_corners.py --force` (about an hour on 44 cores).
 """
     (pkg / "README.md").write_text(txt, encoding="utf-8")
 
@@ -489,7 +559,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pdk", help="ETRI_500nm PDK folder (default: $ETRI_PDK)")
     ap.add_argument("--adlab-root", help="ADLab Sim folder for the P&R/DEF example (optional)")
-    ap.add_argument("--jobs", type=int, default=16, help="parallel ngspice runs for the SS/FF characterization")
+    ap.add_argument("--jobs", type=int, default=44, help="parallel ngspice runs for the PVT characterization")
     ap.add_argument("--out", default=str(PROJECT / "build"))
     ap.add_argument("--release", default=str(PROJECT / "release"))
     ap.add_argument("--pnr-dir", help="reuse an existing ADLab P&R output folder (digital/<top>)")
@@ -538,24 +608,41 @@ def main():
     ofp_spice.copy_models(sp / "models")
     ng = ofp_spice.run_checks(lib, sch, sch_cells, sp / "pex", pex_pins, sp / "tb")
 
-    log("SS/FF corner Liberty (ngspice k-factors)")
+    log("25 PVT corner Liberty (ngspice k-factors and timing checks)")
     import build_corners
     import check_corners
+    import ofp_corners
+    adlab_root = find_adlab(args.adlab_root)
+    xyce_dir = Path(os.environ["OFP_XYCE_PVT"]) if os.environ.get("OFP_XYCE_PVT") else (
+        adlab_root / "adlab" / "digital" / "corner_profiles" / "etri500_xyce" if adlab_root else None)
+    if xyce_dir is not None and not (xyce_dir / f"{ofp_corners.XYCE_REF}.lib").exists():
+        xyce_dir = None
     build_corners.set_cache(Path(args.out) / "corner_cache" / "ngspice_kfactors.json")
     cached = build_corners.load_cache(sp)
     if cached is None:
         arcs, capleak, cdata = build_corners.characterize(sp, work / "corners", args.jobs)
     else:
         arcs, capleak, cdata = cached
-    qa["corners"] = {"libs": build_corners.write_libs(arcs, capleak, pkg / "lib"), "groups": len(arcs),
+    build_corners.ensure_added(sp, work / "corners", args.jobs, cdata)
+    chosen = cdata.get("chosen")
+    for old in (pkg / "lib").glob("*_std_*.lib"):
+        if old.name != SRC["lib_tt"].name:
+            old.unlink()
+    qa["corners"] = {"libs": build_corners.write_libs(arcs, capleak, pkg / "lib", chosen, cdata.get("constraints")),
+                     "groups": len(arcs), "xyce_bundle": str(xyce_dir) if xyce_dir else None,
                      "planned_points": 25 * len(arcs) * 2,
                      "measured_points": sum(1 for d, t in arcs.values() for r in d + t for v in r if v is not None),
-                     "ngspice_seconds": cdata.get("seconds"), "from_cache": cached is not None}
+                     "ngspice_seconds": cdata.get("seconds"), "from_cache": cached is not None,
+                     "matched_states": len(chosen or {})}
     corner_files = {c: pkg / "lib" / v["file"] for c, v in qa["corners"]["libs"].items()}
     corner_libs = {c: parse_liberty(f) for c, f in corner_files.items()}
-    qa["corners"]["order"] = check_corners.table_order(lib, corner_libs["ss"], corner_libs["ff"])
+    qa["corners"]["order"] = check_corners.table_order(lib, corner_libs)
     qa["corners"]["tools"] = check_corners.tools_read(list(corner_files.values()), work / "corner_read")
-    qa["corners"]["xyce"] = check_corners.xyce(arcs, parse_liberty, lib)
+    qa["corners"]["xyce"] = check_corners.xyce(arcs, parse_liberty, lib, chosen, xyce_dir)
+    qa["corners"]["tt_vs_etri"] = check_corners.tt_vs_etri(arcs, chosen, lib, capleak)
+    qa["corners"]["constraints_vs_etri"] = check_corners.constraints_vs_etri(cdata.get("constraints") or {}, lib)
+    qa["corners"]["constraint_searches"] = cdata.get("constraint_searches")
+    corner_libs = {"ss": corner_libs["ss_4p50v_85c"], "ff": corner_libs["ff_5p50v_m40c"]}
 
     log("magic / netgen")
     ofp_magic.install(pkg / "magic")
@@ -593,7 +680,6 @@ def main():
         "Inputs step through every vector (20 ns per step); .meas FIND lines sample each output 1 ns before\n"
         "the end of a step. ngspice_results.json holds the build-time results.\n", encoding="utf-8")
 
-    adlab_root = find_adlab(args.adlab_root)
     if args.pnr_dir:
         pnr_dir, ocp = Path(args.pnr_dir), Path(args.ocp)
     elif adlab_root:
@@ -609,7 +695,7 @@ def main():
         log("wire parasitics: SPEF (typical/best/worst) + OpenROAD layer RC")
         spef_dir = work / "spef"
         qa["spef"] = ofp_spef.write_spef(pnr_dir, EXAMPLE, spef_dir, adlab_root)
-        qa["openroad_rc"] = write_openroad_rc(pkg, lef, adlab_root)
+        qa["openroad_rc"] = write_openroad_rc(pkg, lef, adlab_root, work)
     log("example design: open flow (yosys + OpenSTA)")
     qa["example"] = example_open_flow(ex, pnr_dir, SRC["lib_tt"].name, spef_dir)
 
@@ -647,23 +733,26 @@ def main():
     return 0
 
 
-def write_openroad_rc(pkg, lef, adlab_root) -> dict:
+def write_openroad_rc(pkg, lef, adlab_root, work) -> dict:
     text = SRC["lib_tt"].read_text(encoding="utf-8", errors="replace")
     r = re.search(r'pulling_resistance_unit\s*:\s*"1(k?ohm)"', text, re.I)
     c = re.search(r'capacitive_load_unit\s*\(\s*1\s*,\s*(pf|ff)\s*\)', text, re.I)
     units = {"resistance": r.group(1).lower(), "capacitance": c.group(1).lower()}
     out = pkg / "openroad"
-    table = ofp_spef.write_openroad_rc(out, lef, adlab_root, units)
+    table = ofp_spef.write_openroad_rc(out, lef, adlab_root, units, SRC["drc_deck"].parents[2] / "Assura" / "QRC",
+                                       work / "openroad_rc")
     (out / "README.txt").write_text(
-        "Wire RC for OpenROAD (estimate_parasitics -placement / -global_routing), one file per RC corner:\n"
+        "Wire RC for OpenROAD (estimate_parasitics -placement / -global_routing), one file per RC corner\n"
+        "(ETRI Assura ICT typical / best / worst):\n"
         "  source etri05_rc_typical.tcl   (or _best / _worst)\n"
-        "R per um = ETRI sheet resistance (Design Rule v1.1 p.41, min/typ/max) / default routing width of the tech\n"
-        "LEF; via R = ETRI via resistance (p.41); C per um = area C x width + fringe C x 2 edges to field (p.42,\n"
-        "typical only - the document gives no corner spread for C, so all three files use the same C).\n"
-        "Coupling between neighbouring wires is not included. Units follow the Liberty (" +
-        f"{units['resistance']}, {units['capacitance']}).\n"
-        "Not run here: there is no OpenROAD binary on the build machine; the values are checked against the\n"
-        "ADLab route RC used for the example SPEF files.\n", encoding="utf-8")
+        "Each metal is extracted by ADLab's straight-wire PEX with the corner's ICT at the tech-LEF default width,\n"
+        "alone and next to a parallel wire at the routing-pitch spacing. C per um = ground C next to a neighbour +\n"
+        "coupling to two neighbours (a track between two routed tracks, neighbours quiet); the isolated C is in a\n"
+        "comment on each line. Typical C is calibrated to the ETRI Design Rule v1.1 p.42 table; best/worst ground C\n"
+        "= typical x ICT estimate(corner)/estimate(typical) because the document gives typical C only. R per um\n"
+        "follows the corner ICT resistivity (= Design Rule p.41 min/typ/max); via R = Design Rule p.41 per cut.\n"
+        f"Units follow the Liberty ({units['resistance']}, {units['capacitance']}).\n"
+        "Not run here: there is no OpenROAD binary on the build machine.\n", encoding="utf-8")
     return {"units": units, "corners": table}
 
 
