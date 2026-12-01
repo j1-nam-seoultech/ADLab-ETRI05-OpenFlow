@@ -33,6 +33,7 @@ import ofp_datasheet  # noqa: E402
 import ofp_def  # noqa: E402
 import ofp_magic  # noqa: E402
 import ofp_spice  # noqa: E402
+import ofp_spef  # noqa: E402
 
 EXAMPLE = "shift_reg_8bit"
 XOR_LAYERS = ("NWELL", "ACT", "POLY1", "NSD", "PSD", "CONT", "MET1", "VIA1", "MET2", "VIA2", "MET3")
@@ -167,10 +168,17 @@ write_verilog -noattr -noexpr {top}.yosys.v
 """
 
 EX_STA = """# OpenSTA: pre-layout (ideal clock) and ADLab post-P&R netlists
+# Post-P&R: set SPEF to a wire-parasitics file ({top}_<typical|best|worst>.spef) to include wire RC.
 read_liberty $::env(LIB)
 read_verilog {netlist}
 link_design {top}
 read_sdc {top}.sdc
+if {{[info exists ::env(SPEF)] && $::env(SPEF) ne ""}} {{
+  read_spef $::env(SPEF)
+  puts "parasitics: $::env(SPEF)"
+}} else {{
+  puts "parasitics: none (no wire RC)"
+}}
 report_checks -path_delay max -digits 3
 report_checks -path_delay min -digits 3
 report_wns
@@ -182,6 +190,8 @@ puts "worst hold slack [format %.3f [worst_slack -min]]"
 EX_RUN = """#!/bin/bash
 # Reproduce the open-flow example: Yosys synthesis (TT) -> OpenSTA at TT, SS and FF
 # (pre-layout and ADLab post-P&R netlists).  YOSYS / STA may point at your installs.
+# Post-P&R STA runs twice per corner: without wires (sta_post_nowire_*) and with the wire
+# parasitics of the matching RC corner (sta_post_*: TT->typical, SS->worst, FF->best SPEF).
 set -e
 cd "$(dirname "$0")"
 YOSYS=${{YOSYS:-yosys}}
@@ -190,14 +200,18 @@ export LIB=../../lib/{stem}_tt.lib
 $YOSYS -c synth.tcl > synth.log
 for c in tt ss_4p50v_85c ff_5p50v_m40c; do
   export LIB=../../lib/{stem}_$c.lib
-  $STA -no_splash -exit sta_pre.tcl  > sta_pre_$c.rpt
-  if [ -f {top}_pnr.v ]; then $STA -no_splash -exit sta_post.tcl > sta_post_$c.rpt; fi
+  SPEF= $STA -no_splash -exit sta_pre.tcl  > sta_pre_$c.rpt
+  if [ -f {top}_pnr.v ]; then
+    case $c in tt) rc=typical ;; ss*) rc=worst ;; ff*) rc=best ;; esac
+    SPEF= $STA -no_splash -exit sta_post.tcl > sta_post_nowire_$c.rpt
+    if [ -f {top}_$rc.spef ]; then SPEF={top}_$rc.spef $STA -no_splash -exit sta_post.tcl > sta_post_$c.rpt; fi
+  fi
 done
 grep -E "^worst" sta_*.rpt
 """
 
 
-def example_open_flow(ex_dir: Path, pnr_dir: Path, lib_name: str) -> dict:
+def example_open_flow(ex_dir: Path, pnr_dir: Path, lib_name: str, spef_dir: "Path | None" = None) -> dict:
     """Run the plain open-source flow in the package folder exactly as a user would."""
     import os
     shutil.copy2(SRC["rtl_dir"] / f"{EXAMPLE}.v", ex_dir / f"{EXAMPLE}.v")
@@ -211,11 +225,14 @@ def example_open_flow(ex_dir: Path, pnr_dir: Path, lib_name: str) -> dict:
     if pnr_dir is not None:
         for f in (f"{EXAMPLE}_pnr.v", f"{EXAMPLE}_pnr.gds", "pnr_report.txt"):
             shutil.copy2(pnr_dir / f, ex_dir / f)
+    if spef_dir is not None:
+        for f in sorted(spef_dir.glob(f"{EXAMPLE}_*.spef")):
+            shutil.copy2(f, ex_dir / f.name)
     env = dict(os.environ, YOSYS=TOOLS["yosys"], STA=TOOLS["sta"])
     p = run(["bash", str(run_sh)], cwd=ex_dir, env=env, timeout=600, log=ex_dir / "run.log")
     out = {"returncode": p.returncode}
     for corner in ("tt", "ss_4p50v_85c", "ff_5p50v_m40c"):
-        for tag in ("pre", "post"):
+        for tag in ("pre", "post", "post_nowire"):
             rpt = ex_dir / f"sta_{tag}_{corner}.rpt"
             if not rpt.exists():
                 continue
@@ -223,7 +240,9 @@ def example_open_flow(ex_dir: Path, pnr_dir: Path, lib_name: str) -> dict:
             out[tag if corner == "tt" else f"{tag}_{corner}"] = {
                 "wns": _f(r"^wns\s+(-?[0-9.]+)", txt), "tns": _f(r"^tns\s+(-?[0-9.]+)", txt),
                 "worst_setup_slack_ns": _f(r"^worst setup slack\s+(-?[0-9.]+)", txt),
-                "worst_hold_slack_ns": _f(r"^worst hold slack\s+(-?[0-9.]+)", txt)}
+                "worst_hold_slack_ns": _f(r"^worst hold slack\s+(-?[0-9.]+)", txt),
+                "parasitics": (re.search(r"^parasitics: (.*)$", txt, re.M) or [None, None])[1],
+                "warnings": len(re.findall(r"^Warning", txt, re.M))}
     stat = (ex_dir / "synth.log").read_text(encoding="utf-8", errors="replace")
     m = re.search(r"Chip area for (?:top )?module.*?:\s*([0-9.]+)", stat)
     out["yosys_chip_area_um2"] = float(m.group(1)) if m else None
@@ -288,12 +307,41 @@ def tool_versions() -> str:
 def _sta_line(ex: dict) -> str:
     parts = []
     for corner, sfx in (("TT", ""), ("SS", "_ss_4p50v_85c"), ("FF", "_ff_5p50v_m40c")):
-        a, b = ex.get("pre" + sfx, {}), ex.get("post" + sfx)
+        a = ex.get("pre" + sfx, {})
         txt = f"{corner}: setup {a.get('worst_setup_slack_ns')} / hold {a.get('worst_hold_slack_ns')} ns pre-layout"
-        if b:
-            txt += f", setup {b.get('worst_setup_slack_ns')} / hold {b.get('worst_hold_slack_ns')} ns post-P&R"
+        for tag, what in (("post_nowire", "post-P&R, no wire RC"), ("post", "post-P&R with SPEF")):
+            b = ex.get(tag + sfx)
+            if b:
+                txt += f", {b.get('worst_setup_slack_ns')} / {b.get('worst_hold_slack_ns')} ns {what}"
         parts.append(txt)
     return "; ".join(parts)
+
+
+RC_OF = {"tt": "typical", "ss_4p50v_85c": "worst", "ff_5p50v_m40c": "best"}
+
+
+def _wire_rows(qa: dict) -> str:
+    if "spef" not in qa:
+        return "| Wire parasitics (SPEF, OpenROAD RC) | not built (needs ADLab Sim for the routed example) |\n"
+    sp, ex = qa["spef"], qa["example"]
+    nets = ", ".join(f"{c} {v['nets']}" for c, v in sp.items())
+    warn = sum(ex.get(k, {}).get("warnings", 0) for k in ex if k.startswith("post") and not k.startswith("post_nowire"))
+    cmp = []
+    for c, sfx in (("tt", ""), ("ss_4p50v_85c", "_ss_4p50v_85c"), ("ff_5p50v_m40c", "_ff_5p50v_m40c")):
+        a, b = ex.get("post_nowire" + sfx, {}), ex.get("post" + sfx, {})
+        if a and b:
+            cmp.append(f"{c.split('_')[0].upper()}/{RC_OF[c]}: setup {b['worst_setup_slack_ns'] - a['worst_setup_slack_ns']:+.3f} ns")
+    typ = sp["typical"]
+    rc = qa["openroad_rc"]["corners"]["typical"]
+    rr = ", ".join(f"{ly} {typ['r_kohm_per_um_by_layer'][ly] / rc[ly]['r_per_um']:.2f}"
+                   for ly in ("MET1", "MET2", "MET3") if ly in typ["r_kohm_per_um_by_layer"])
+    return (f"| Example SPEF read by OpenSTA (nets per RC corner: {nets}) | {warn} warnings; wire RC changes the worst "
+            f"setup slack by {'; '.join(cmp)} |\n"
+            f"| Same SPEF vs ADLab's own post-route STA (typical) | ADLab setup {typ['adlab_setup_slack_ns']} / hold "
+            f"{typ['adlab_hold_slack_ns']} ns; OpenSTA {ex.get('post', {}).get('worst_setup_slack_ns')} / "
+            f"{ex.get('post', {}).get('worst_hold_slack_ns')} ns (different engines; see note) |\n"
+            f"| OpenROAD layer R/um vs R/um of the routed example wires (typical; ratio route / file) | {rr} "
+            "(signal routes use the default width; no MET1 signal routing in this example) |\n")
 
 
 def write_readme(pkg: Path, qa: dict, fixes: list):
@@ -327,11 +375,13 @@ Built by ADLab on {dt.date.today().isoformat()} from the ETRI kit `{KIT_NAME}`.
 | `magic/` | `etri05.tech`, `etri05.magicrc`, `mag/*.mag` | magic layout, DRC (subset), extraction |
 | `netgen/` | `etri05_setup.tcl` | netgen LVS |
 | `def/` | `{EXAMPLE}.def` + matching `.v`/`.gds` | DEF example (placed and routed, 3 metals) |
-| `examples/{EXAMPLE}/` | RTL, SDC, `synth.tcl`, `sta_*.tcl`, `run.sh`, reports | open-flow walk-through |
+| `openroad/` | `etri05_rc_typical.tcl`, `_best`, `_worst` (`set_layer_rc` / `set_wire_rc`) | OpenROAD parasitics estimation |
+| `examples/{EXAMPLE}/` | RTL, SDC, `synth.tcl`, `sta_*.tcl`, `run.sh`, reports, wire parasitics `{EXAMPLE}_<typical/best/worst>.spef` | open-flow walk-through |
 | `doc/` | `{PKG_NAME}_databook.pdf`, `cells/<CELL>.pdf` | per-cell datasheets |
 | `qa/` | `qa_summary.json` and logs | evidence for the checks below |
 
-Proprietary-format views of the ETRI kit (.db, .ndm, TLU+, ICC2 tech) are not included.
+Proprietary-format views of the ETRI kit (.db, .ndm, TLU+, ICC2 tech) are not included; the wire RC they
+carry is provided for open tools as `openroad/*.tcl` and as SPEF for the example (see "Wire parasitics").
 
 ## Quick start
 
@@ -369,7 +419,8 @@ Pin order: schematic netlist = CDL order; PEX netlist = order on its `.subckt` l
 | magic DRC (rule subset) on every cell | {sum(1 for k, v in qa['drc'].items() if not k.startswith('_') and k != 'drc_probe' and v == 0)}/38 cells clean; a deliberate 0.5 µm MET1 probe is flagged ({qa['drc'].get('drc_probe')} error) |
 | magic extraction vs schematic, netgen | {nmatch}/34 exact; {', '.join(k for k, v in lvs.items() if v != 'match')}: see note |
 | magic `lef read` of both LEF files | {qa['drc'].get('_lef_errors')} errors |
-{_def_rows(qa)}| Yosys synthesis + OpenSTA on the example (20 ns clock, ideal clock, no wire load) | {_sta_line(qa['example'])} |
+{_def_rows(qa)}| Yosys synthesis + OpenSTA on the example (20 ns clock, ideal clock) | {_sta_line(qa['example'])} |
+{_wire_rows(qa)}
 | SS/FF Liberty: ngspice points measured | {qa['corners']['measured_points']} / {qa['corners']['planned_points']} (TT, SS, FF; {qa['corners']['groups']} arc/condition groups) |
 | SS/FF Liberty: SS ≥ TT ≥ FF on every delay/transition table point | {qa['corners']['order']['ordered']}/{qa['corners']['order']['points']} points |
 {_xyce_row(qa)}| SS/FF Liberty read by OpenSTA / Yosys | {', '.join(f"{k.split('_std_')[1][:-4]}: {v['opensta_cells']} cells, {v['opensta_warnings']} warnings, yosys {'ok' if v['yosys_ok'] else 'FAIL'}" for k, v in qa['corners']['tools'].items())} |
@@ -385,6 +436,28 @@ Notes
   ETRI Calibre deck (rule names are in the messages). It is a design aid; sign-off uses the ETRI decks.
 - **Pre-layout hold.** With an ideal clock and the SDC hold uncertainty of 0.1 ns, the direct Q→D path
   of the shift register misses hold by a few ps; the ADLab P&R inserts hold buffers (see `pnr_report.txt`).
+
+## Wire parasitics
+
+The ETRI tech LEF has no layer resistance or capacitance, and the kit's wire RC exists only in
+commercial formats (TLU+, ITF, Assura ICT). Without wire RC, post-route STA in open tools treats every
+wire as ideal. This package adds:
+
+- **`examples/{EXAMPLE}/{EXAMPLE}_typical|best|worst.spef`** — wire parasitics of the routed example, written
+  from ADLab's post-route model: an RC tree per net from the routed metal (ETRI sheet and via resistance of
+  the RC corner) and the net capacitance from ADLab's native extraction with the ETRI Assura ICT files of the
+  same corner, spread over the tree by wire length. `run.sh` uses typical with TT, worst with SS and best
+  with FF; `sta_post_nowire_*.rpt` are the same runs without wires.
+- **`openroad/etri05_rc_<corner>.tcl`** — `set_layer_rc` for MET1–MET3 and VIA1–VIA2 from the ETRI Design Rule
+  v1.1 electrical targets (p.41 sheet/via resistance min/typ/max, p.42 capacitance — typical only),
+  for OpenROAD's `estimate_parasitics`. Coupling between neighbouring wires is not modelled there.
+
+Notes: ADLab's built-in STA and OpenSTA differ in absolute slack on the same netlist even without wires
+(slew propagation and constraint handling); compare wire effects within one tool. At 0.5 µm the wires
+of this small example add little delay — the SPEF matters for long nets and large designs. The net
+capacitance of the best/worst SPEF comes from the ETRI ICT file of that corner as read by ADLab's
+extraction (totals in `qa/qa_summary.json` → `spef`); in this example it is not ordered best < typical <
+worst. The reason was not investigated; the resistance follows the ETRI min/typ/max sheet values.
 
 ## SS and FF Liberty (derived by ADLab)
 
@@ -530,8 +603,15 @@ def main():
         log("example design: ADLab Sim not found, P&R/DEF example skipped")
         pnr_dir = ocp = None
     ex = pkg / "examples" / EXAMPLE
+    spef_dir = None
+    shutil.rmtree(pkg / "openroad", ignore_errors=True)
+    if pnr_dir is not None and adlab_root:
+        log("wire parasitics: SPEF (typical/best/worst) + OpenROAD layer RC")
+        spef_dir = work / "spef"
+        qa["spef"] = ofp_spef.write_spef(pnr_dir, EXAMPLE, spef_dir, adlab_root)
+        qa["openroad_rc"] = write_openroad_rc(pkg, lef, adlab_root)
     log("example design: open flow (yosys + OpenSTA)")
-    qa["example"] = example_open_flow(ex, pnr_dir, SRC["lib_tt"].name)
+    qa["example"] = example_open_flow(ex, pnr_dir, SRC["lib_tt"].name, spef_dir)
 
     if pnr_dir is not None:
         write_def_example(pkg, qa, lef, pnr_dir, ocp, work)
@@ -565,6 +645,26 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     log(f"done in {time.time() - t0:.0f} s: {zpath} ({zpath.stat().st_size / 1e6:.1f} MB)")
     return 0
+
+
+def write_openroad_rc(pkg, lef, adlab_root) -> dict:
+    text = SRC["lib_tt"].read_text(encoding="utf-8", errors="replace")
+    r = re.search(r'pulling_resistance_unit\s*:\s*"1(k?ohm)"', text, re.I)
+    c = re.search(r'capacitive_load_unit\s*\(\s*1\s*,\s*(pf|ff)\s*\)', text, re.I)
+    units = {"resistance": r.group(1).lower(), "capacitance": c.group(1).lower()}
+    out = pkg / "openroad"
+    table = ofp_spef.write_openroad_rc(out, lef, adlab_root, units)
+    (out / "README.txt").write_text(
+        "Wire RC for OpenROAD (estimate_parasitics -placement / -global_routing), one file per RC corner:\n"
+        "  source etri05_rc_typical.tcl   (or _best / _worst)\n"
+        "R per um = ETRI sheet resistance (Design Rule v1.1 p.41, min/typ/max) / default routing width of the tech\n"
+        "LEF; via R = ETRI via resistance (p.41); C per um = area C x width + fringe C x 2 edges to field (p.42,\n"
+        "typical only - the document gives no corner spread for C, so all three files use the same C).\n"
+        "Coupling between neighbouring wires is not included. Units follow the Liberty (" +
+        f"{units['resistance']}, {units['capacitance']}).\n"
+        "Not run here: there is no OpenROAD binary on the build machine; the values are checked against the\n"
+        "ADLab route RC used for the example SPEF files.\n", encoding="utf-8")
+    return {"units": units, "corners": table}
 
 
 def write_def_example(pkg, qa, lef, pnr_dir, ocp, work):

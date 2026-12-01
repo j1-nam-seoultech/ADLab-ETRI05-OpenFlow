@@ -25,7 +25,8 @@ Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.0/` and
 | `verilog/` | functional models with pin names aligned to the other views |
 | `magic/` `netgen/` | a magic technology file filled from your ETRI layer map and DRC deck, `.mag` cells, an LVS setup |
 | `def/` | a placed-and-routed example design (only with ADLab Sim, see below) |
-| `examples/` | Yosys synthesis → OpenSTA at TT/SS/FF, runnable with `run.sh` |
+| `openroad/` | `set_layer_rc` wire RC per corner (typical/best/worst) from the ETRI Design Rule electrical targets (only with ADLab Sim) |
+| `examples/` | Yosys synthesis → OpenSTA at TT/SS/FF, runnable with `run.sh`; with ADLab Sim also post-route STA with wire parasitics (SPEF, typical/best/worst) |
 | `doc/` | databook PDF and one datasheet PDF per cell (function, truth table, pins, timing, TT/SS/FF delays, layout, transistors, checks) |
 | `qa/` | every check result |
 
@@ -75,7 +76,7 @@ with (V/5 V)², leakage stays at TT. These are engineering estimates, not foundr
 | Path | Content |
 |---|---|
 | `scripts/build_package.py` | entry point |
-| `scripts/ofp_*.py`, `build_corners.py`, `check_corners.py` | ngspice views and checks, magic/netgen, DEF export, corner characterization, datasheets |
+| `scripts/ofp_*.py`, `build_corners.py`, `check_corners.py` | ngspice views and checks, magic/netgen, DEF and SPEF export, OpenROAD wire RC, corner characterization, datasheets |
 | `scripts/ofp_liberty.py`, `ofp_lef.py` | Liberty / LEF readers (from ADLab Sim) |
 | `src/magic/etri05.tech.in` | magic technology **template** — no process numbers; filled from your PDK |
 | `src/assets/` | AD Lab logos |
