@@ -26,8 +26,8 @@ or `PYTHON` before running `run.sh`.
 Unpack the package and go to the example:
 
 ```bash
-unzip ETRI05_12T_openflow_v1.0.zip
-cd ETRI05_12T_openflow_v1.0/examples/counter4
+unzip {{pkgdir}}.zip
+cd {{pkgdir}}/examples/counter4
 ```
 
 The package folders used here:

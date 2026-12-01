@@ -32,8 +32,8 @@
 패키지 압축을 풀고 예제 폴더로 이동합니다.
 
 ```bash
-unzip ETRI05_12T_openflow_v1.0.zip
-cd ETRI05_12T_openflow_v1.0/examples/counter4
+unzip {{pkgdir}}.zip
+cd {{pkgdir}}/examples/counter4
 ```
 
 이 안내서에서 쓰는 패키지 폴더는 다음과 같습니다.

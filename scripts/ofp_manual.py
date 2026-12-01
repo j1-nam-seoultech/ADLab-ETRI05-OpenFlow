@@ -422,11 +422,12 @@ def _pct(a, b):
     return f"{100 * (a - b) / b:+.1f} %".replace("-", "−")
 
 
-def values(r: dict, lib, ex: Path, pkg_label: str, date: str, versions: dict) -> dict:
+def values(r: dict, lib, ex: Path, pkg_label: str, date: str, versions: dict, pkg_dir_name: str = "") -> dict:
     from ofp_common import cell_sort_key
     li = liberty_inv(lib)
     slew, load = inv_point(lib)
     v = {"pkg": pkg_label, "date": date, **versions, "inv_slew": f"{slew:g}", "inv_load": f"{load:g}",
+         "pkgdir": pkg_dir_name,
          "ncells": str(sum(n for _c, n, _a in r["cells"])), "area": f"{r['area_um2']:.1f}",
          "vcd_edges": str(r["vcd"]["edges"]), "vcd_result": f"`{r['vcd']['result']}`",
          "min_check": next(iter(r["sta"].values()))["min_check"] or "hold",
@@ -673,7 +674,7 @@ def build_manual(pkg: Path, ex: Path, r: dict, lib, pkg_label: str, date: str, p
     out = pkg / "doc" / "manual"
     out.mkdir(parents=True, exist_ok=True)
     figs = figures(ex, out / "figures")
-    vals = values(r, lib, ex, pkg_label, date, tool_versions(python))
+    vals = values(r, lib, ex, pkg_label, date, tool_versions(python), pkg.name)
     notes = {"en": "User guide", "ko": "사용 안내서", "fr": "Guide d'utilisation"}
     res = {"figures": figs, "languages": {}}
     blocks = {}
@@ -690,4 +691,63 @@ def build_manual(pkg: Path, ex: Path, r: dict, lib, pkg_label: str, date: str, p
     ref = blocks.get("en")
     res["code_blocks_identical"] = all(b == ref for b in blocks.values()) if ref is not None else None
     save_results(r, out / "walkthrough_results.json")
+    return res
+
+
+# ------------------------------------------------------------------ public edition (no ETRI-derived content)
+PUBLIC_NOTE = {
+    "en": "**Public edition.** Numbers, tables and pictures that come from the ETRI PDK are left out (shown as …). "
+          "Build the package on your licensed ETRI PDK to get the full guide in `doc/manual/`.",
+    "ko": "**공개판입니다.** ETRI PDK에서 나온 수치, 표, 그림은 넣지 않았습니다(…로 표시). 사용 계약을 맺은 ETRI PDK로 "
+          "패키지를 빌드하면 `doc/manual/`에 전체판이 만들어집니다.",
+    "fr": "**Édition publique.** Les chiffres, tableaux et images issus du PDK ETRI sont omis (notés …). Construisez le "
+          "paquet sur votre PDK ETRI sous licence pour obtenir le guide complet dans `doc/manual/`.",
+}
+PUBLIC_ROW = {"en": "filled in when you build the package", "ko": "패키지를 빌드하면 채워집니다",
+              "fr": "rempli lors de la construction du paquet"}
+PUBLIC_FIGURES = {"rtl_waveform.png"}          # the design's own waveform; the others show ETRI data
+
+
+def public_values(vals: dict, lang: str) -> dict:
+    keep = {"pkg", "date", "pkgdir", "vcd_edges", "vcd_result", "min_check"} | {k for k in vals if k.startswith("v_")}
+    pv = {}
+    for k, v in vals.items():
+        if k in keep or (k.startswith("file:") and k != "file:inv_delay.sp"):
+            pv[k] = v
+        elif k.startswith("rows:"):
+            ncol = {"rows:cells": 3, "rows:sta": 5, "rows:celllist": 3}[k]
+            pv[k] = "| " + " | ".join([f"({PUBLIC_ROW[lang]})"] + ["…"] * (ncol - 1)) + " |"
+        elif k == "file:inv_delay.sp":
+            pv[k] = (FILES["inv_delay.sp"].replace("{SLEW}", "<slew>").replace("{LOAD}", "<load>")
+                     .replace("{RAMP}", "<ramp>").rstrip("\n"))
+        else:
+            pv[k] = "…"
+    return pv
+
+
+def build_public_manual(pkg: Path, ex: Path, r: dict, lib, pkg_label: str, date: str, python: str,
+                        out: Path, bad_text=()) -> dict:
+    """PDFs for public release: same text, ETRI-derived numbers/tables/pictures left out; text-scanned."""
+    from pypdf import PdfReader
+    out.mkdir(parents=True, exist_ok=True)
+    fig = out / "figures"
+    fig.mkdir(exist_ok=True)
+    src = pkg / "doc" / "manual" / "figures"
+    for f in PUBLIC_FIGURES:
+        if (src / f).exists():
+            shutil.copy2(src / f, fig / f)
+    vals = values(r, lib, ex, pkg_label, date, tool_versions(python), pkg.name)
+    notes = {"en": "User guide (public edition)", "ko": "사용 안내서 (공개판)", "fr": "Guide d'utilisation (édition publique)"}
+    res = {}
+    for lang in LANGS:
+        md = fill((TEMPLATES / f"{lang}.md").read_text(encoding="utf-8"), public_values(vals, lang))
+        lines = md.splitlines()
+        lines = [ln for ln in lines if not (ln.startswith("![") and not any(f in ln for f in PUBLIC_FIGURES))]
+        lines[3:3] = ["", PUBLIC_NOTE[lang]]
+        md = "\n".join(lines) + "\n"
+        pdf = out / f"ADLab_ETRI05_OpenFlow_user_guide_{lang}_public.pdf"
+        render_pdf(md, out, pdf, lang, notes[lang])
+        text = "\n".join(pg.extract_text() or "" for pg in PdfReader(str(pdf)).pages)
+        hits = [pat for pat in bad_text if re.search(pat, text, re.M)]
+        res[lang] = {"pdf": pdf.name, "leak_hits": hits}
     return res

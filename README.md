@@ -16,7 +16,7 @@ licensees.
 
 ## What you get
 
-Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.0/` and a zip of it:
+Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.1/` and a zip of it:
 
 | Folder | Content |
 |---|---|
@@ -47,7 +47,7 @@ python3 scripts/build_package.py --pdk /path/to/ETRI_500nm --jobs 44
 ```
 
 The first run takes about an hour with `--jobs 44` (the 25-PVT characterization runs several hundred thousand short ngspice
-simulations in parallel); it is cached in `build/corner_cache/` and later runs take a few minutes. Results: `build/ETRI05_12T_openflow_v1.0/README.md`.
+simulations in parallel); it is cached in `build/corner_cache/` and later runs take a few minutes. Results: `build/ETRI05_12T_openflow_v1.1/README.md`.
 
 ## What the builder checks
 

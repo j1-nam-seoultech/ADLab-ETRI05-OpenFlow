@@ -133,8 +133,8 @@ def write_libs(arcs, capleak, out_dir: Path, chosen=None, constraints=None) -> d
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdk", help="ETRI_500nm PDK folder (default: $ETRI_PDK)")
-    ap.add_argument("--spice", default=str(PROJECT / "build" / "ETRI05_12T_openflow_v1.0" / "spice"))
-    ap.add_argument("--out", default=str(PROJECT / "build" / "ETRI05_12T_openflow_v1.0" / "lib"))
+    ap.add_argument("--spice", default=str(PROJECT / "build" / f"{ofp_common.PKG_NAME}_v{ofp_common.PKG_VERSION}" / "spice"))
+    ap.add_argument("--out", default=str(PROJECT / "build" / f"{ofp_common.PKG_NAME}_v{ofp_common.PKG_VERSION}" / "lib"))
     ap.add_argument("--work", default=str(PROJECT / "build" / "_corners_work"))
     ap.add_argument("--jobs", type=int, default=44)
     ap.add_argument("--force", action="store_true")

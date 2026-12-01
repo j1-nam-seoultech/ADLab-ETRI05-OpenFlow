@@ -27,8 +27,8 @@ Les outils sont cherchés dans le `PATH`. Pour utiliser d'autres installations, 
 Décompressez le paquet et placez-vous dans l'exemple :
 
 ```bash
-unzip ETRI05_12T_openflow_v1.0.zip
-cd ETRI05_12T_openflow_v1.0/examples/counter4
+unzip {{pkgdir}}.zip
+cd {{pkgdir}}/examples/counter4
 ```
 
 Les dossiers du paquet utilisés ici :
