@@ -8,10 +8,10 @@ ground + coupling C, never below the geometric C).  The net C is spread over the
 length, half to each end node, exactly as ADLab's own Elmore STA does, so OpenSTA with this SPEF
 reproduces ADLab's post-route numbers.
 
-Capacitance corners: ADLab's native extraction uses the calibrated NSPL Design Rule p.42 table only for
-the typical ICT; for best/worst it falls back to an uncalibrated ICT parallel-plate estimate that is far
-lower.  Best/worst C are therefore written as  calibrated typical C x estimate(corner) / estimate(typical),
-where estimate(typical) is the same parallel-plate estimate run on a copy of the typical ICT.
+Capacitance corners: ADLab's native PEX (engine v55 and later) gives every RC corner its own calibrated
+C: the NSPL Design Rule p.42 table for typical, scaled for best/worst by the PDK caps2d field-solver corner
+ratios.  Each corner's SPEF and OpenROAD file uses that corner's C directly.  (Earlier engines left best/worst
+uncalibrated and this module scaled them itself; with v55 that scaling would be applied twice.)
 """
 from __future__ import annotations
 
@@ -74,18 +74,10 @@ def write_spef(pnr_dir: Path, top: str, out_dir: Path, adlab_root: Path) -> dict
         return post
 
     try:
-        typ_ict = provider.contract.root / profile["rc"]["typical"]["ict"]["path"]
-        est_typ = post_for(estimate_copy(typ_ict, out_dir), "typ", "typical_estimate")
-        est_typ_c = sum(est_typ.net_c_pf.values())
-        typ_post = None
         for corner in CORNERS:
             rc = profile["rc"][corner]
             post = post_for(provider.contract.root / rc["ict"]["path"], rc["sheet"], corner)
-            if corner == "typical":
-                typ_post, ratio, cnet = post, 1.0, dict(post.net_c_timing_pf)
-            else:
-                ratio = sum(post.net_c_pf.values()) / est_typ_c if est_typ_c else 1.0
-                cnet = {n: c * ratio for n, c in typ_post.net_c_timing_pf.items()}
+            cnet = dict(post.net_c_timing_pf)
             path = out_dir / f"{top}_{corner}.spef"
             nets = _spef(path, top, nl, post, drv, sinks, corner, rc["sheet"], cnet)
             setup, hold = post.worst("setup"), post.worst("hold")
@@ -98,14 +90,12 @@ def write_spef(pnr_dir: Path, top: str, out_dir: Path, adlab_root: Path) -> dict
             wire_len = sum(v[1] for v in r_len.values())
             result[corner] = {
                 "spef": path.name, "nets": nets, "sheet_resistance_column": rc["sheet"],
-                "c_ratio_to_typical": round(ratio, 4),
                 "total_wire_c_pf": round(sum(cnet.values()), 6),
                 "adlab_native_total_c_pf": round(sum(post.net_c_timing_pf.values()), 6),
                 "total_wire_length_um": round(wire_len, 2),
                 "r_kohm_per_um_by_layer": {k: v[0] / v[1] for k, v in sorted(r_len.items()) if v[1]},
                 "adlab_setup_slack_ns": round(setup, 3) if setup is not None else None,
                 "adlab_hold_slack_ns": round(hold, 3) if hold is not None else None}
-        result["typical_estimate_total_c_pf"] = round(est_typ_c, 6)
     finally:
         release_dcaps(kl)
     return result
@@ -117,9 +107,11 @@ def _spef(path: Path, top: str, nl, post, drv, sinks, corner: str, sheet: str, c
              '*VERSION "1"', '*DESIGN_FLOW "PIN_CAP NONE"', '*DIVIDER /', '*DELIMITER :',
              '*BUS_DELIMITER [ ]', '*T_UNIT 1 NS', '*C_UNIT 1 PF', '*R_UNIT 1 OHM', '*L_UNIT 1 HENRY',
              '', '*PORTS']
+    port_bits = set(nl.port_bits("input")) | set(nl.port_bits("output"))
+    esc = lambda n: n if n in port_bits else _esc(n)  # noqa: E731 - bus port bits stay a[7] (BUS_DELIMITER [ ])
     for side in ("input", "output"):
         for name in nl.port_bits(side):
-            lines.append(f"{_esc(name)} {side[0].upper()}")
+            lines.append(f"{esc(name)} {side[0].upper()}")
     n = 0
     for net, tree in sorted(post.trees.items()):
         if net not in drv or not sinks.get(net):
@@ -129,12 +121,12 @@ def _spef(path: Path, top: str, nl, post, drv, sinks, corner: str, sheet: str, c
         pairs = [(tuple(driver.split("/", 1)) if "/" in driver else ("", driver), "O" if "/" in driver else "I")]
         pairs += [(s, "I" if s[0] else "O") for s in sinks[net]]
         cnet = (cnet_map or post.net_c_timing_pf)[net]
-        name = _esc(net)
+        name = esc(net)
         lines += ["", f"*D_NET {name} {cnet:.9g}", "*CONN"]
         labels, joins = {}, []
         for (inst, pin), direction in pairs:
             node = tree.terminals[inst, pin]
-            term = f"{_esc(inst)}:{_esc(pin)}" if inst else _esc(pin)
+            term = f"{_esc(inst)}:{_esc(pin)}" if inst else esc(pin)
             lines.append(f"{'*I' if inst else '*P'} {term} {direction}")
             if node in labels:
                 joins.append((labels[node], term))
@@ -194,8 +186,9 @@ def write_openroad_rc(out_dir: Path, lef, adlab_root: Path, lib_units: dict, ict
     ICT of the corner, at the tech-LEF default width: alone (isolated) and next to a parallel wire at the
     routing-pitch spacing (pitch - width).  C per um written for OpenROAD = ground C of the wire with a
     neighbour + coupling to TWO neighbours (a routed track between two others, neighbours quiet);
-    the isolated value is reported too.  Ground C at best/worst = calibrated typical x estimate(corner) /
-    estimate(typical) (see the module note); coupling C from the corner's 2D table (caps2d).  Via R = ETRI Design Rule p.41 per cut (min/typ/max), as in the
+    the isolated value is reported too.  Ground C of every corner comes straight from ADLab's native PEX
+    (engine v55+: Design Rule p.42 table, best/worst scaled by the PDK caps2d field-solver corner ratios);
+    coupling C from the corner's 2D table (caps2d).  Via R = ETRI Design Rule p.41 per cut (min/typ/max), as in the
     example SPEF.  Units follow the Liberty (resistance kohm, capacitance pF)."""
     sys.path.insert(0, str(adlab_root))
     from adlab.pdk.metal_pex import etri_wire
@@ -207,22 +200,12 @@ def write_openroad_rc(out_dir: Path, lef, adlab_root: Path, lib_units: dict, ict
     col = {"best": 0, "typical": 1, "worst": 2}
     table = {}
     L = FIXTURE_UM
-    typ_ict = Path(ict_dir) / "typical" / "ETRI_0p5UM_CMOS_typical.ict"
-    est_ict = estimate_copy(typ_ict, work)
-    cal, est = {}, {}
-    for layer in ("MET1", "MET2", "MET3"):
-        ly = lef.layers[layer]
-        w, gap = ly.width, ly.pitch - ly.width
-        cal[layer] = (_wire_values(etri_wire(typ_ict, layer, length=L, width=w)["netlist"])[1],
-                      _wire_values(etri_wire(typ_ict, layer, length=L, width=w, gap=gap)["netlist"])[1])
-        est[layer] = (_wire_values(etri_wire(est_ict, layer, length=L, width=w)["netlist"])[1],
-                      _wire_values(etri_wire(est_ict, layer, length=L, width=w, gap=gap)["netlist"])[1])
     for corner, k in col.items():
         ict = Path(ict_dir) / corner / f"ETRI_0p5UM_CMOS_{corner}.ict"
         lines = [f"# OpenROAD wire RC for the ETRI 0.5 um 2P3M kit, {corner} corner (generated by ADLab ETRI05 OpenFlow)",
                  f"# Metals: ADLab straight-wire extraction with the ETRI Assura ICT ({ict.name}), default LEF width,",
                  "#   C/um = ground C next to a neighbour + coupling to two neighbours at routing-pitch spacing (quiet);",
-                 "#   best/worst ground C = typical (Design Rule p.42 calibrated) x ICT estimate(corner)/estimate(typical).",
+                 "#   ground C: ADLab native PEX (Design Rule p.42 table; best/worst by the PDK caps2d corner ratios).",
                  f"# Vias: ETRI Design Rule v1.1 p.41, {('min', 'typ', 'max')[k]} column, per cut.",
                  f"# Units: resistance {lib_units['resistance']}, capacitance {lib_units['capacitance']} (as the Liberty)."]
         rows = {}
@@ -231,9 +214,6 @@ def write_openroad_rc(out_dir: Path, lef, adlab_root: Path, lib_units: dict, ict
             w, gap = ly.width, ly.pitch - ly.width
             r_iso, g_iso, _ = _wire_values(etri_wire(ict, layer, length=L, width=w)["netlist"])
             r_par, g_par, cc = _wire_values(etri_wire(ict, layer, length=L, width=w, gap=gap)["netlist"])
-            if corner != "typical":                    # calibrated typical x estimate ratio
-                g_iso = cal[layer][0] * g_iso / est[layer][0]
-                g_par = cal[layer][1] * g_par / est[layer][1]
             r_um = r_iso / L * r_scale
             c_dense = (g_par + 2 * cc) / L
             rows[layer] = {"width_um": w, "spacing_um": gap, "r_per_um": r_um, "c_per_um": c_dense * c_scale,

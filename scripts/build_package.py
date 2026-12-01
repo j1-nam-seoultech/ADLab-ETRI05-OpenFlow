@@ -440,7 +440,8 @@ Built by ADLab on {dt.date.today().isoformat()} from the ETRI kit `{KIT_NAME}`.
 | `openroad/` | `etri05_rc_typical.tcl`, `_best`, `_worst` (`set_layer_rc` / `set_wire_rc`) | OpenROAD parasitics estimation |
 | `examples/{EXAMPLE}/` | RTL, SDC, `synth.tcl`, `sta_*.tcl`, `run.sh`, reports, wire parasitics `{EXAMPLE}_<typical/best/worst>.spef` | open-flow walk-through |
 | `doc/` | `{PKG_NAME}_databook.pdf`, `cells/<CELL>.pdf` | per-cell datasheets |
-| `doc/manual/` | `user_guide_en.pdf`, `user_guide_ko.pdf`, `user_guide_fr.pdf` (+ Markdown) | user guide: a 4-bit counter through every tool (`examples/counter4/run.sh`) |
+| `doc/manual/` | `user_guide_en.pdf`, `user_guide_ko.pdf`, `user_guide_fr.pdf` (+ Markdown) | user guide: an 8 × 8 multiplier from RTL to a routed, checked layout (`examples/mult8/run.sh`) |
+| `klayout/` | `etri05.lyp` (layer names and colours from the ETRI layer map) | KLayout: `klayout -l klayout/etri05.lyp <file.gds>` |
 | `qa/` | `qa_summary.json` and logs | evidence for the checks below |
 
 Proprietary-format views of the ETRI kit (.db, .ndm, TLU+, ICC2 tech) are not included; the wire RC they
@@ -517,11 +518,10 @@ Notes: ADLab's built-in STA and OpenSTA differ in absolute slack on the same net
 (slew propagation and constraint handling); compare wire effects within one tool. At 0.5 µm the wires
 of this small example add little delay — the SPEF matters for long nets and large designs.
 
-Capacitance corners: ADLab's native extraction calibrates only the typical ICT to the ETRI Design Rule p.42
-table; for best/worst it uses an uncalibrated ICT parallel-plate estimate that comes out about 60 % lower.
-The best/worst SPEF and OpenROAD files therefore use calibrated typical C × estimate(corner) /
-estimate(typical) (the estimate re-run on a copy of the typical ICT), which gives best < typical < worst
-within a few percent. Totals and ratios are in `qa/qa_summary.json` → `spef`.
+Capacitance corners: ADLab's native PEX (engine v55+) calibrates every RC corner: the ETRI Design Rule p.42
+table for typical, scaled for best/worst by the PDK caps2d field-solver corner ratios, which gives
+best < typical < worst. The SPEF and OpenROAD files use each corner's C directly. Totals are in
+`qa/qa_summary.json` → `spef`.
 
 ## PVT Liberty (derived by ADLab)
 
@@ -705,14 +705,32 @@ def main():
     else:
         shutil.rmtree(pkg / "def", ignore_errors=True)
 
-    log("user guide: counter4 walk-through and manual (en / ko / fr)")
+    log("user guide: mult8 from RTL to a routed, checked layout; manual (en / ko / fr)")
+    import ofp_guide
+    import ofp_klayout
     import ofp_manual
-    mex = ofp_manual.write_example(pkg, lib)
-    mres = ofp_manual.run_example(mex, sys.executable)
-    qa["manual"] = {"returncode": mres["returncode"], "vcd": mres["vcd"], "sta": mres["sta"], "inv": mres["inv"],
-                    "drc": mres["drc"], "lvs": mres["lvs"],
-                    **ofp_manual.build_manual(pkg, mex, mres, lib, f"{PKG_NAME} v{PKG_VERSION}",
-                                              dt.date.today().isoformat(), sys.executable)}
+    ofp_klayout.write_lyp(SRC["layermap"], pkg / "klayout" / "etri05.lyp")
+    shutil.rmtree(pkg / "examples" / "counter4", ignore_errors=True)
+    gex = ofp_guide.write_example(pkg, lib, ofp_manual.FILES["vcd_compare.py"])
+    ofp_guide.synthesize(gex, pkg / "lib" / SRC["lib_tt"].name)
+    import ofp_openroad
+    qa["openroad_lef"] = {
+        "tech": ofp_openroad.openroad_tech_lef(pkg / "lef" / SRC["tech_lef"].name,
+                                               pkg / "openroad" / "etri05_tech_openroad.lef", SRC["drc_deck"]),
+        "std": ofp_openroad.openroad_std_lef(pkg / "lef" / SRC["std_lef"].name,
+                                             pkg / "openroad" / "etri05_std_openroad.lef",
+                                             pkg / "openroad" / "etri05_tech_openroad.lef")}
+    log(f"user guide: run.sh with OpenROAD ({TOOLS['openroad']}) for place and route")
+    mres = ofp_guide.run_example(gex, sys.executable)
+    named = {"TT 5.0 V 25 °C": lib, "SS 4.5 V 85 °C": corner_libs["ss"], "FF 5.5 V −40 °C": corner_libs["ff"]}
+    figs = ofp_guide.figures(pkg, gex, pkg / "doc" / "manual" / "figures", lef, named, ofp_manual.waveform_png,
+                             ofp_manual.spice_png)
+    gvals = ofp_guide.values(mres, lib, pkg, gex, f"{PKG_NAME} v{PKG_VERSION}", dt.date.today().isoformat(),
+                             ofp_manual.tool_versions(sys.executable), ofp_guide.pnr_summary(gex))
+    qa["manual"] = {k: mres[k] for k in ("returncode", "vcd", "sta_pre", "sta_post", "inv", "drc_cell", "drc_block",
+                                          "lvs_cell", "lvs_block")}
+    qa["manual"]["pnr"] = ofp_guide.pnr_summary(gex)
+    qa["manual"].update(ofp_manual.build_manual(pkg, gvals, figs, mres))
 
     log("datasheets")
     _datasheets(pkg, qa, lib, lef, cdl, cells, drc, lvs, ng, corner_libs)
@@ -758,11 +776,22 @@ def write_openroad_rc(pkg, lef, adlab_root, work) -> dict:
         "Each metal is extracted by ADLab's straight-wire PEX with the corner's ICT at the tech-LEF default width,\n"
         "alone and next to a parallel wire at the routing-pitch spacing. C per um = ground C next to a neighbour +\n"
         "coupling to two neighbours (a track between two routed tracks, neighbours quiet); the isolated C is in a\n"
-        "comment on each line. Typical C is calibrated to the ETRI Design Rule v1.1 p.42 table; best/worst ground C\n"
-        "= typical x ICT estimate(corner)/estimate(typical) because the document gives typical C only. R per um\n"
+        "comment on each line. Ground C: ETRI Design Rule v1.1 p.42 table for typical, best/worst scaled by the PDK\n"
+        "caps2d field-solver corner ratios (ADLab native PEX v55+). R per um\n"
         "follows the corner ICT resistivity (= Design Rule p.41 min/typ/max); via R = Design Rule p.41 per cut.\n"
         f"Units follow the Liberty ({units['resistance']}, {units['capacitance']}).\n"
-        "Not run here: there is no OpenROAD binary on the build machine.\n", encoding="utf-8")
+        "etri05_rc_corners.tcl sets all three with -corner tt / ss / ff (typical / worst / best RC) for a\n"
+        "multi-corner run (define_corners tt ss ff), as the user guide's pnr.tcl does.\n"
+        "etri05_tech_openroad.lef / etri05_std_openroad.lef: OpenROAD copies of the ETRI LEFs (see the user guide,\n"
+        "chapter 8.3); the originals in lef/ are unchanged.\n", encoding="utf-8")
+    lines = ["# OpenROAD wire RC of the three RC corners in one run, for define_corners tt ss ff",
+             "# (tt = typical RC, ss = worst RC, ff = best RC; each line as in etri05_rc_<corner>.tcl, with -corner)"]
+    for corner, rc in (("tt", "typical"), ("ss", "worst"), ("ff", "best")):
+        for ln in (out / f"etri05_rc_{rc}.tcl").read_text(encoding="utf-8").splitlines():
+            m = re.match(r"(set_(?:layer|wire)_rc [^;]*?)\s*(;#.*)?$", ln)
+            if m:
+                lines.append(f"{m.group(1)} -corner {corner}")
+    (out / "etri05_rc_corners.tcl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {"units": units, "corners": table}
 
 

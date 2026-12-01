@@ -1,0 +1,7 @@
+# Yosys: simulate the synthesized gate netlist; cell behaviour comes from the Liberty functions
+read_liberty -ignore_miss_func ../../lib/NSPL_0p5um_Digital_CMOS_2P3M_5V_V1p1_12T_std_tt.lib
+read_verilog mult8.yosys.v tb_mult8.v
+hierarchy -top tb_mult8
+proc
+flatten
+sim -clock clk -resetn rst_n -n 40 -vcd gate.vcd

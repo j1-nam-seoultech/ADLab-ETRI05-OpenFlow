@@ -75,10 +75,11 @@ TOOLS = {
     "netgen": _tool("OFP_NETGEN", "netgen"),
     "ngspice": _tool("OFP_NGSPICE", "ngspice"),
     "sta": _tool("OFP_STA", "sta"),
+    "openroad": _tool("OFP_OPENROAD", "openroad"),
 }
 
 PKG_NAME = "ETRI05_12T_openflow"
-PKG_VERSION = "1.1"
+PKG_VERSION = "1.2"
 LIB_SHORT = "etri05_12t"
 
 # Cell families (for documentation ordering and descriptions)

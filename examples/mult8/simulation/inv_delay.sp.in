@@ -1,0 +1,18 @@
+* INVX1 (ETRI PEX netlist) delay at {SLEW} ns input slew and {LOAD} pF load, TT 5 V 25 C
+.lib '../../spice/models/05cmos_mosfet_corner.lib' TT
+.include '../../spice/pex/INVX1.pex.spice'
+.temp 25
+VDD vdd 0 5
+* {SLEW} ns 20-80 % slew = {RAMP} ns 0-100 % ramp
+VIN a 0 PULSE(0 5 2n {RAMP}n {RAMP}n 10n 24n)
+* PEX pin order: A VDD VSS Y
+X1 a vdd 0 y INVX1
+CL y 0 {LOAD}p
+.tran 0.005n 26n
+.meas tran tphl TRIG v(a) VAL=2.5 RISE=1 TARG v(y) VAL=2.5 FALL=1
+.meas tran tplh TRIG v(a) VAL=2.5 FALL=1 TARG v(y) VAL=2.5 RISE=1
+.control
+run
+wrdata inv_delay.dat v(a) v(y)
+.endc
+.end

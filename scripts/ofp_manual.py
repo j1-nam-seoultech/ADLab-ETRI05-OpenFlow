@@ -352,9 +352,12 @@ def waveform_png(vcd: Path, out: Path, signals=("clk", "rst_n", "en", "q", "carr
                 d.polygon([(x(t) + 3, y0 + 24), (x(t) + 8, y0 + 8), (x(t2) - 8, y0 + 8), (x(t2) - 3, y0 + 24),
                            (x(t2) - 8, y0 + 40), (x(t) + 8, y0 + 40)], outline="#1f5fa8")
                 txt = str(int(v, 2)) if set(v) <= {"0", "1"} else v
-                if x(t2) - x(t) > 28:
-                    d.text(((x(t) + x(t2)) / 2 - 6, y0 + 13), txt, fill="#1d2733", font=fs)
-    d.text((left, H - 34), "time (ns)  0 … " + str(int(t_end)), fill="#5a6676", font=fs)
+                room = x(t2) - x(t) - 14
+                for fnt in (fs, _font(14), _font(11)):
+                    if d.textlength(txt, font=fnt) <= room:
+                        d.text(((x(t) + x(t2)) / 2, y0 + 24), txt, fill="#1d2733", font=fnt, anchor="mm")
+                        break
+    d.text((left, H - 34), f"simulation time 0 … {int(t_end)} (one clock period = 10)", fill="#5a6676", font=fs)
     img.save(out)
 
 
@@ -414,6 +417,7 @@ def tool_versions(python: str) -> dict:
             "v_sta": "OpenSTA " + ver([TOOLS["sta"], "-version"], r"([0-9][0-9.]+\S*)"),
             "v_ngspice": "ngspice " + ver([TOOLS["ngspice"], "-v"], r"ngspice-([0-9]+\S*)"),
             "v_magic": "magic " + ver([TOOLS["magic"], "--version"], r"([0-9][0-9.]+)"),
+            "v_openroad": "OpenROAD build " + ver([TOOLS["openroad"], "-version"], r"\b([0-9a-f]{9})[0-9a-f]*\b"),
             "v_klayout": "KLayout " + ver([python, "-c", "import klayout.db as d; print(d.__version__)"],
                                           r"([0-9][0-9.]+)")}
 
@@ -571,11 +575,15 @@ def render_pdf(md: str, base: Path, out: Path, lang: str, title_note: str) -> bo
     lines = md.splitlines()
     i = 0
     para = []
+    item = []
 
     def flush():
         if para:
             flow.append(Paragraph(_inline(" ".join(para), FM, F), st["p"]))
             para.clear()
+        if item:
+            flow.append(Paragraph(_inline(" ".join(item), FM, F), st["li"], bulletText="•"))
+            item.clear()
 
     width = A4[0] - 40 * mm
     while i < len(lines):
@@ -643,7 +651,9 @@ def render_pdf(md: str, base: Path, out: Path, lang: str, title_note: str) -> bo
                                           Paragraph(_inline(m.group(1), FM, F), st["cap"])]))
         elif ln.startswith("- "):
             flush()
-            flow.append(Paragraph(_inline(ln[2:], FM, F), st["li"], bulletText="•"))
+            item.append(ln[2:].strip())
+        elif ln.startswith("  ") and item:
+            item.append(ln.strip())
         elif not ln.strip():
             flush()
         else:
@@ -670,11 +680,11 @@ def render_pdf(md: str, base: Path, out: Path, lang: str, title_note: str) -> bo
     return True
 
 
-def build_manual(pkg: Path, ex: Path, r: dict, lib, pkg_label: str, date: str, python: str) -> dict:
+def build_manual(pkg: Path, vals: dict, figs: list, results: dict) -> dict:
+    """Fill the en / ko / fr templates with `vals`, write Markdown and PDF to doc/manual, check that the three
+    languages carry identical code blocks."""
     out = pkg / "doc" / "manual"
     out.mkdir(parents=True, exist_ok=True)
-    figs = figures(ex, out / "figures")
-    vals = values(r, lib, ex, pkg_label, date, tool_versions(python), pkg.name)
     notes = {"en": "User guide", "ko": "사용 안내서", "fr": "Guide d'utilisation"}
     res = {"figures": figs, "languages": {}}
     blocks = {}
@@ -690,53 +700,60 @@ def build_manual(pkg: Path, ex: Path, r: dict, lib, pkg_label: str, date: str, p
                                   "code_blocks": len(blocks[lang])}
     ref = blocks.get("en")
     res["code_blocks_identical"] = all(b == ref for b in blocks.values()) if ref is not None else None
-    save_results(r, out / "walkthrough_results.json")
+    (out / "walkthrough_results.json").write_text(json.dumps({k: v for k, v in results.items() if k != "log"},
+                                                             indent=1), encoding="utf-8")
+    (out / "guide_values.json").write_text(json.dumps(vals, indent=1, ensure_ascii=False), encoding="utf-8")
     return res
 
 
 # ------------------------------------------------------------------ public edition (no ETRI-derived content)
 PUBLIC_NOTE = {
-    "en": "**Public edition.** Numbers, tables and pictures that come from the ETRI PDK are left out (shown as …). "
-          "Build the package on your licensed ETRI PDK to get the full guide in `doc/manual/`.",
-    "ko": "**공개판입니다.** ETRI PDK에서 나온 수치, 표, 그림은 넣지 않았습니다(…로 표시). 사용 계약을 맺은 ETRI PDK로 "
-          "패키지를 빌드하면 `doc/manual/`에 전체판이 만들어집니다.",
-    "fr": "**Édition publique.** Les chiffres, tableaux et images issus du PDK ETRI sont omis (notés …). Construisez le "
-          "paquet sur votre PDK ETRI sous licence pour obtenir le guide complet dans `doc/manual/`.",
+    "en": "**Public edition.** Numbers, tables, result excerpts and pictures that come from the ETRI PDK are left out "
+          "(shown as …). Build the package on your licensed ETRI PDK to get the full guide in `doc/manual/`.",
+    "ko": "**공개판입니다.** ETRI PDK에서 나온 수치, 표, 결과 발췌, 그림은 넣지 않았습니다(…로 표시). 사용 계약을 맺은 "
+          "ETRI PDK로 패키지를 빌드하면 `doc/manual/`에 전체판이 만들어집니다.",
+    "fr": "**Édition publique.** Les chiffres, tableaux, extraits de résultats et images issus du PDK ETRI sont omis "
+          "(notés …). Construisez le paquet sur votre PDK ETRI sous licence pour obtenir le guide complet dans "
+          "`doc/manual/`.",
 }
 PUBLIC_ROW = {"en": "filled in when you build the package", "ko": "패키지를 빌드하면 채워집니다",
               "fr": "rempli lors de la construction du paquet"}
+PUBLIC_OUT = {"en": "(result excerpt: in the full guide built from your ETRI PDK)",
+              "ko": "(결과 발췌: ETRI PDK로 빌드한 전체판에 있습니다)",
+              "fr": "(extrait de résultat : dans le guide complet construit avec votre PDK ETRI)"}
 PUBLIC_FIGURES = {"rtl_waveform.png"}          # the design's own waveform; the others show ETRI data
+ROW_COLS = {"rows:cells": 3, "rows:sta_pre": 5, "rows:sta_post": 5, "rows:celllist": 3}
+KEEP = {"pkg", "date", "pkgdir", "clock_ns", "clock_mhz", "vcd_edges", "vcd_result"}
 
 
 def public_values(vals: dict, lang: str) -> dict:
-    keep = {"pkg", "date", "pkgdir", "vcd_edges", "vcd_result", "min_check"} | {k for k in vals if k.startswith("v_")}
     pv = {}
     for k, v in vals.items():
-        if k in keep or (k.startswith("file:") and k != "file:inv_delay.sp"):
+        if k in KEEP or k.startswith("v_") or (k.startswith("file:") and k != "file:inv_delay.sp"):
             pv[k] = v
         elif k.startswith("rows:"):
-            ncol = {"rows:cells": 3, "rows:sta": 5, "rows:celllist": 3}[k]
-            pv[k] = "| " + " | ".join([f"({PUBLIC_ROW[lang]})"] + ["…"] * (ncol - 1)) + " |"
+            n = ROW_COLS.get(k, 3)
+            pv[k] = "| " + " | ".join([f"({PUBLIC_ROW[lang]})"] + ["…"] * (n - 1)) + " |"
+        elif k.startswith("out:"):
+            pv[k] = PUBLIC_OUT[lang]
         elif k == "file:inv_delay.sp":
-            pv[k] = (FILES["inv_delay.sp"].replace("{SLEW}", "<slew>").replace("{LOAD}", "<load>")
-                     .replace("{RAMP}", "<ramp>").rstrip("\n"))
+            pv[k] = re.sub(r"\b\d+\.\d+(n|p)?\b", "…", v)
         else:
             pv[k] = "…"
     return pv
 
 
-def build_public_manual(pkg: Path, ex: Path, r: dict, lib, pkg_label: str, date: str, python: str,
-                        out: Path, bad_text=()) -> dict:
-    """PDFs for public release: same text, ETRI-derived numbers/tables/pictures left out; text-scanned."""
+def build_public_manual(manual_dir: Path, out: Path, bad_text=()) -> dict:
+    """PDFs for public release from the full guide's values: ETRI-derived numbers, tables, excerpts and
+    pictures left out; each PDF's text is scanned for `bad_text` patterns."""
     from pypdf import PdfReader
+    vals = json.loads((manual_dir / "guide_values.json").read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
     fig = out / "figures"
     fig.mkdir(exist_ok=True)
-    src = pkg / "doc" / "manual" / "figures"
     for f in PUBLIC_FIGURES:
-        if (src / f).exists():
-            shutil.copy2(src / f, fig / f)
-    vals = values(r, lib, ex, pkg_label, date, tool_versions(python), pkg.name)
+        if (manual_dir / "figures" / f).exists():
+            shutil.copy2(manual_dir / "figures" / f, fig / f)
     notes = {"en": "User guide (public edition)", "ko": "사용 안내서 (공개판)", "fr": "Guide d'utilisation (édition publique)"}
     res = {}
     for lang in LANGS:
@@ -750,4 +767,4 @@ def build_public_manual(pkg: Path, ex: Path, r: dict, lib, pkg_label: str, date:
         text = "\n".join(pg.extract_text() or "" for pg in PdfReader(str(pdf)).pages)
         hits = [pat for pat in bad_text if re.search(pat, text, re.M)]
         res[lang] = {"pdf": pdf.name, "leak_hits": hits}
-    return res
+    return res, vals
