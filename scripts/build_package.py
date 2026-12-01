@@ -440,6 +440,7 @@ Built by ADLab on {dt.date.today().isoformat()} from the ETRI kit `{KIT_NAME}`.
 | `openroad/` | `etri05_rc_typical.tcl`, `_best`, `_worst` (`set_layer_rc` / `set_wire_rc`) | OpenROAD parasitics estimation |
 | `examples/{EXAMPLE}/` | RTL, SDC, `synth.tcl`, `sta_*.tcl`, `run.sh`, reports, wire parasitics `{EXAMPLE}_<typical/best/worst>.spef` | open-flow walk-through |
 | `doc/` | `{PKG_NAME}_databook.pdf`, `cells/<CELL>.pdf` | per-cell datasheets |
+| `doc/manual/` | `user_guide_en.pdf`, `user_guide_ko.pdf`, `user_guide_fr.pdf` (+ Markdown) | user guide: a 4-bit counter through every tool (`examples/counter4/run.sh`) |
 | `qa/` | `qa_summary.json` and logs | evidence for the checks below |
 
 Proprietary-format views of the ETRI kit (.db, .ndm, TLU+, ICC2 tech) are not included; the wire RC they
@@ -703,6 +704,15 @@ def main():
         write_def_example(pkg, qa, lef, pnr_dir, ocp, work)
     else:
         shutil.rmtree(pkg / "def", ignore_errors=True)
+
+    log("user guide: counter4 walk-through and manual (en / ko / fr)")
+    import ofp_manual
+    mex = ofp_manual.write_example(pkg, lib)
+    mres = ofp_manual.run_example(mex, sys.executable)
+    qa["manual"] = {"returncode": mres["returncode"], "vcd": mres["vcd"], "sta": mres["sta"], "inv": mres["inv"],
+                    "drc": mres["drc"], "lvs": mres["lvs"],
+                    **ofp_manual.build_manual(pkg, mex, mres, lib, f"{PKG_NAME} v{PKG_VERSION}",
+                                              dt.date.today().isoformat(), sys.executable)}
 
     log("datasheets")
     _datasheets(pkg, qa, lib, lef, cdl, cells, drc, lvs, ng, corner_libs)
