@@ -729,13 +729,13 @@ def build_manual(pkg: Path, vals: dict, figs: list, results: dict) -> dict:
 
 # ------------------------------------------------------------------ public edition (no ETRI-derived content)
 PUBLIC_NOTE = {
-    "en": "**Public edition.** Numbers, tables, result excerpts and pictures that come from the ETRI PDK are left out "
+    "en": "**Public edition.** Numbers, tables and result excerpts that come from the ETRI PDK are left out "
           "(shown as …). Build the package on your licensed ETRI PDK to get the full guide in `doc/manual/`. "
           "All source files of the example are printed in full; Appendix C says where to download them.",
-    "ko": "**공개판입니다.** ETRI PDK에서 나온 수치, 표, 결과 발췌, 그림은 넣지 않았습니다(…로 표시). 사용 계약을 맺은 "
+    "ko": "**공개판입니다.** ETRI PDK에서 나온 수치, 표, 결과 발췌는 넣지 않았습니다(…로 표시). 사용 계약을 맺은 "
           "ETRI PDK로 패키지를 빌드하면 `doc/manual/`에 전체판이 만들어집니다. 예제 소스 파일은 모두 그대로 실려 있고, "
           "내려받는 곳은 부록 C에 있습니다.",
-    "fr": "**Édition publique.** Les chiffres, tableaux, extraits de résultats et images issus du PDK ETRI sont omis "
+    "fr": "**Édition publique.** Les chiffres, tableaux et extraits de résultats issus du PDK ETRI sont omis "
           "(notés …). Construisez le paquet sur votre PDK ETRI sous licence pour obtenir le guide complet dans "
           "`doc/manual/`. Tous les fichiers sources de l'exemple sont reproduits en entier ; l'annexe C indique où les "
           "télécharger.",
@@ -745,7 +745,8 @@ PUBLIC_ROW = {"en": "filled in when you build the package", "ko": "패키지를 
 PUBLIC_OUT = {"en": "(result excerpt: in the full guide built from your ETRI PDK)",
               "ko": "(결과 발췌: ETRI PDK로 빌드한 전체판에 있습니다)",
               "fr": "(extrait de résultat : dans le guide complet construit avec votre PDK ETRI)"}
-PUBLIC_FIGURES = {"rtl_waveform.png"}          # the design's own waveform; the others show ETRI data
+PUBLIC_FIGURES = {"rtl_waveform.png", "cell_annotated.png", "delay_corners.png", "inv_delay.png", "mult8_layout.png",
+                  "mult8_zoom.png", "gui_magic.png", "gui_klayout.png"}   # all figures (user decision 2026-12-02)
 ROW_COLS = {"rows:cells": 3, "rows:sta_pre": 5, "rows:sta_post": 6, "rows:celllist": 3}
 KEEP = {"pkg", "date", "pkgdir", "clock_ns", "clock_mhz", "vcd_edges", "vcd_result"}
 
@@ -769,7 +770,7 @@ def public_values(vals: dict, lang: str) -> dict:
 
 def build_public_manual(manual_dir: Path, out: Path, bad_text=()) -> dict:
     """PDFs for public release from the full guide's values: ETRI-derived numbers, tables, excerpts and
-    pictures left out; each PDF's text is scanned for `bad_text` patterns."""
+    left out (figures are kept); each PDF's text is scanned for `bad_text` patterns."""
     from pypdf import PdfReader
     vals = json.loads((manual_dir / "guide_values.json").read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
