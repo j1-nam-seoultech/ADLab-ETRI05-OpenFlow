@@ -587,3 +587,22 @@ KLayout Python 모듈로 만든 것입니다(`python3 klayout_view.py`).
 ```text
 {{out:run_log}}
 ```
+
+## 부록 C. 예제 파일
+
+예제의 소스 파일은 모두 이 안내서에 실려 있습니다. 같은 파일을 단계별 폴더로 나눈 묶음이 공개 저장소의
+`examples/mult8/`와 릴리스마다 붙는 `ADLab_ETRI05_OpenFlow_guide_examples_v<버전>.zip`에 있습니다
+(https://github.com/j1-nam-seoultech/ADLab-ETRI05-OpenFlow/releases). 빌드한 패키지에서는 이미 `examples/mult8/`에 한 폴더로 들어 있고, zip을 받았다면
+`install.sh <패키지 폴더>`로 그 자리에 복사할 수 있습니다(`inv_delay.sp`의 전이 시간과 부하는 내 TT Liberty에서 채움).
+
+| 폴더 | 파일 | 장 |
+|---|---|---|
+| `rtl/` | `mult8.v`, `tb_mult8.v` | 3, 4 |
+| `constraints/` | `mult8.sdc` | 7.1 |
+| `synthesis/` | `synth.tcl` | 5 |
+| `simulation/` | `gate_sim.ys`, `vcd_compare.py`, `inv_delay.sp` | 6, 12 |
+| `timing/` | `sta.tcl` | 7, 11 |
+| `pnr/` | `pnr.tcl`, `def2gds.py`, `def2spef.py` | 8 |
+| `verification/` | `magic_nand2.tcl`, `magic_block.tcl`, `verilog2spice.py`, `netgen_block.tcl` | 9, 10 |
+| `view/` | `klayout_view.py` | 13 |
+| `.` | `run.sh`, `install.sh` | 1.2 |

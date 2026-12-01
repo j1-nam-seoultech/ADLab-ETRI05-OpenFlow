@@ -610,3 +610,23 @@ KLayout (`python3 klayout_view.py`).
 ```text
 {{out:run_log}}
 ```
+
+## Annexe C. Fichiers de l'exemple
+
+Tous les fichiers sources de l'exemple figurent dans ce guide. Les mêmes fichiers, classés par étape du flot, sont
+dans le dépôt public sous `examples/mult8/` et sur chaque version publiée sous le nom
+`ADLab_ETRI05_OpenFlow_guide_examples_v<version>.zip` (https://github.com/j1-nam-seoultech/ADLab-ETRI05-OpenFlow/releases). Dans votre paquet, ils sont déjà réunis dans
+`examples/mult8/` ; `install.sh <dossier du paquet>` y copie les fichiers du zip (il remplit la pente et la charge
+de `inv_delay.sp` à partir de votre Liberty TT).
+
+| Dossier | Fichiers | Chapitre |
+|---|---|---|
+| `rtl/` | `mult8.v`, `tb_mult8.v` | 3, 4 |
+| `constraints/` | `mult8.sdc` | 7.1 |
+| `synthesis/` | `synth.tcl` | 5 |
+| `simulation/` | `gate_sim.ys`, `vcd_compare.py`, `inv_delay.sp` | 6, 12 |
+| `timing/` | `sta.tcl` | 7, 11 |
+| `pnr/` | `pnr.tcl`, `def2gds.py`, `def2spef.py` | 8 |
+| `verification/` | `magic_nand2.tcl`, `magic_block.tcl`, `verilog2spice.py`, `netgen_block.tcl` | 9, 10 |
+| `view/` | `klayout_view.py` | 13 |
+| `.` | `run.sh`, `install.sh` | 1.2 |

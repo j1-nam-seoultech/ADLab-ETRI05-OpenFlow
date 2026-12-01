@@ -499,6 +499,12 @@ def _has(font: str, ch: str) -> bool:
         return ord(ch) < 256
 
 
+def _width(text: str) -> int:
+    """Display width in mono cells: East Asian wide characters take two."""
+    import unicodedata
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
 def _runs(text: str, base: str) -> str:
     """Escape text; wrap characters the base font lacks in a fallback font that has them."""
     from xml.sax.saxutils import escape
@@ -543,6 +549,7 @@ def render_pdf(md: str, base: Path, out: Path, lang: str, title_note: str) -> bo
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (Image, KeepTogether, PageBreak, Paragraph, Preformatted, SimpleDocTemplate,
+                                    XPreformatted,
                                     Spacer, Table, TableStyle)
     import ofp_datasheet as ds
     fonts = _fonts(lang)
@@ -593,7 +600,21 @@ def render_pdf(md: str, base: Path, out: Path, lang: str, title_note: str) -> bo
             j = i + 1
             while not lines[j].startswith("```"):
                 j += 1
-            flow.append(Preformatted("\n".join(lines[i + 1:j]), st["code"], maxLineLength=104, newLineChars="  "))
+            code = "\n".join(lines[i + 1:j])
+            if all(_has(FM, ch) for ch in code if ch not in "\n"):
+                flow.append(Preformatted(code, st["code"], maxLineLength=104, newLineChars="  "))
+            else:              # characters the mono font lacks (Korean notes): wrap by hand, fall back per run
+                wrapped = []
+                for cl in code.split("\n"):
+                    while _width(cl) > 104:
+                        k, w = 0, 0
+                        while k < len(cl) and w + _width(cl[k]) <= 104:
+                            w += _width(cl[k])
+                            k += 1
+                        wrapped.append(cl[:k])
+                        cl = "  " + cl[k:]
+                    wrapped.append(cl)
+                flow.append(XPreformatted("\n".join(_runs(x, FM) for x in wrapped), st["code"]))
             i = j + 1
             continue
         if ln.startswith("# "):
@@ -709,12 +730,15 @@ def build_manual(pkg: Path, vals: dict, figs: list, results: dict) -> dict:
 # ------------------------------------------------------------------ public edition (no ETRI-derived content)
 PUBLIC_NOTE = {
     "en": "**Public edition.** Numbers, tables, result excerpts and pictures that come from the ETRI PDK are left out "
-          "(shown as …). Build the package on your licensed ETRI PDK to get the full guide in `doc/manual/`.",
+          "(shown as …). Build the package on your licensed ETRI PDK to get the full guide in `doc/manual/`. "
+          "All source files of the example are printed in full; Appendix C says where to download them.",
     "ko": "**공개판입니다.** ETRI PDK에서 나온 수치, 표, 결과 발췌, 그림은 넣지 않았습니다(…로 표시). 사용 계약을 맺은 "
-          "ETRI PDK로 패키지를 빌드하면 `doc/manual/`에 전체판이 만들어집니다.",
+          "ETRI PDK로 패키지를 빌드하면 `doc/manual/`에 전체판이 만들어집니다. 예제 소스 파일은 모두 그대로 실려 있고, "
+          "내려받는 곳은 부록 C에 있습니다.",
     "fr": "**Édition publique.** Les chiffres, tableaux, extraits de résultats et images issus du PDK ETRI sont omis "
           "(notés …). Construisez le paquet sur votre PDK ETRI sous licence pour obtenir le guide complet dans "
-          "`doc/manual/`.",
+          "`doc/manual/`. Tous les fichiers sources de l'exemple sont reproduits en entier ; l'annexe C indique où les "
+          "télécharger.",
 }
 PUBLIC_ROW = {"en": "filled in when you build the package", "ko": "패키지를 빌드하면 채워집니다",
               "fr": "rempli lors de la construction du paquet"}
@@ -722,7 +746,7 @@ PUBLIC_OUT = {"en": "(result excerpt: in the full guide built from your ETRI PDK
               "ko": "(결과 발췌: ETRI PDK로 빌드한 전체판에 있습니다)",
               "fr": "(extrait de résultat : dans le guide complet construit avec votre PDK ETRI)"}
 PUBLIC_FIGURES = {"rtl_waveform.png"}          # the design's own waveform; the others show ETRI data
-ROW_COLS = {"rows:cells": 3, "rows:sta_pre": 5, "rows:sta_post": 5, "rows:celllist": 3}
+ROW_COLS = {"rows:cells": 3, "rows:sta_pre": 5, "rows:sta_post": 6, "rows:celllist": 3}
 KEEP = {"pkg", "date", "pkgdir", "clock_ns", "clock_mhz", "vcd_edges", "vcd_result"}
 
 
