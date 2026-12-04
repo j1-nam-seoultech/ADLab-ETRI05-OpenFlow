@@ -238,7 +238,18 @@ estimate_parasitics -placement
 repair_design
 detailed_placement
 
-# clock tree, then hold repair at all three corners
+# clock tree, then hold repair at all three corners. Newer OpenROAD takes the range of its buffer
+# characterization from Liberty max_transition only (else error CTS-0107); the ETRI Liberty has none, so pass
+# the largest input transition and the max_capacitance of the root buffer from the TT Liberty (in s and F)
+if {[info commands configure_cts_characterization] ne ""} {
+  set f [open ${L}_tt.lib]; set t [read $f]; close $f
+  regexp -indices {cell\s*\(\s*"?CLKBUFX4"?\s*\)} $t b
+  set c [string range $t [lindex $b 1] [string first "\n  cell(" $t [lindex $b 1]]]
+  set s 0; set cap 0
+  foreach {- i} [regexp -all -inline {index_1\s*\(\s*"([^"]*)"} $c] { foreach v [split $i ,] { set s [expr {max($s, $v)}] } }
+  foreach {- v} [regexp -all -inline {max_capacitance\s*:\s*([\d.eE+-]+)} $c] { set cap [expr {max($cap, $v)}] }
+  configure_cts_characterization -max_slew [expr {$s * 1e-9}] -max_cap [expr {$cap * 1e-12}]
+}
 clock_tree_synthesis -root_buf CLKBUFX4 -buf_list {CLKBUFX1 CLKBUFX2 CLKBUFX4}
 set_propagated_clock [all_clocks]
 estimate_parasitics -placement
