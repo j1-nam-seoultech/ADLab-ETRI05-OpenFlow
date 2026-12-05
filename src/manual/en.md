@@ -286,6 +286,9 @@ silicon at 4.5 V and 85 °C. Wires are still ideal here; Chapter 11 adds them.
 ```bash
 $OPENROAD -no_init -exit pnr.tcl > pnr.log
 G=../../gds/NSPL_0p5um_Digital_CMOS_2P3M_5V_V1p1_12T_std
+cp mult8.def mult8_route.def
+python3 fix_via_stack.py mult8_route.def mult8.def ../../openroad/etri05_tech_openroad.lef \
+  ../../openroad/etri05_std_openroad.lef $G.gds $G.layermap mult8
 python3 def2gds.py mult8.def ../../openroad/etri05_tech_openroad.lef ../../openroad/etri05_std_openroad.lef \
   $G.gds $G.layermap mult8 mult8.gds
 for c in typical best worst; do
@@ -293,12 +296,13 @@ for c in typical best worst; do
 done
 ```
 
-`pnr.tcl` takes the synthesized netlist `mult8.yosys.v`; the two helper scripts turn its DEF into a GDS and
-into SPEF files. Together they write:
+`pnr.tcl` takes the synthesized netlist `mult8.yosys.v`; `fix_via_stack.py` repairs its DEF (8.5), and the two
+other helper scripts turn the DEF into a GDS and into SPEF files. Together they write:
 
 | File | Written by | Content |
 |---|---|---|
-| `mult8.def` | `pnr.tcl` | the placed and routed block: die, rows, every cell position, every wire and via |
+| `mult8.def` | `pnr.tcl`, `fix_via_stack.py` | the placed and routed block: die, rows, every cell position, every wire and via (after the repair of 8.5) |
+| `mult8_route.def` | `pnr.tcl` | the same block as the router wrote it, before the repair |
 | `mult8_pnr.v` | `pnr.tcl` | the netlist after P&R: the synthesized cells, the clock-tree and hold buffers, and the fillers |
 | `route_drc.rpt` | `pnr.tcl` | rule violations left by the detailed router (empty when there are none) |
 | `pnr.log` | `pnr.tcl` | the OpenROAD log, ending with the slack at the three corners and the number of route violations |
@@ -321,6 +325,8 @@ On a desktop PC the whole step takes a few minutes; most of it is detailed routi
 - **Read.** The OpenROAD copies of the technology and cell LEFs (8.3), the Liberty files of three corners
   (TT, SS 4.5 V 85 °C, FF 5.5 V −40 °C, named `tt`, `ss`, `ff`), the netlist, the constraints and the wire RC
   of the three RC corners (`openroad/etri05_rc_corners.tcl`: typical RC with TT, worst with SS, best with FF).
+  OpenROAD up to 26Q2 sets up the corners with `define_corners`; newer releases (26Q4) replaced it with
+  `define_scene`, and the script uses whichever the installed OpenROAD has.
 - **Floorplan.** `initialize_floorplan` makes a square core for {{or_util}} % cell utilization out of rows of
   the `core` site (the cell height of the library), with {{or_core_space}} µm around it for the power ring.
   `make_tracks` lays the routing grid from the pitches in the tech LEF; `place_pins` spreads the 34 I/O pins
@@ -341,7 +347,10 @@ On a desktop PC the whole step takes a few minutes; most of it is detailed routi
   continuous.
 - **Routing.** `global_route` assigns each net to a coarse grid; `detailed_route` draws the exact wires and
   vias on MET2 (vertical) and MET3 (horizontal). MET1 is left to the cells: the router reaches a pin with a
-  VIA1 dropped onto the pin's MET1.
+  VIA1 dropped onto the pin's MET1. The layer range is set once with `set_routing_layers`. OpenROAD 26Q2 and
+  later take it from there and stop on the old `-bottom_routing_layer`/`-top_routing_layer` options of
+  `detailed_route`; older releases still need those options (without them they also route on MET1), so the
+  script passes them only to a `detailed_route` that accepts them.
 - **Results.** The slacks are printed per corner (wires estimated from the global routes), then the DEF and
   the netlist are written.
 
@@ -401,6 +410,25 @@ segments (`MET2 ( x y ) ( * y2 )`: a vertical MET2 wire, `*` repeats the previou
 
 To look at the block in OpenROAD's own viewer: `$OPENROAD -gui`, then in its Tcl console
 `read_lef …; read_def mult8.def` (the two LEF files of 8.3).
+
+### 8.5 Repair after routing (`fix_via_stack.py`)
+
+The OpenROAD detailed router can leave two kinds of error that its own report (`route_drc.rpt`) does not list
+but the ETRI DRC rules forbid:
+
+- a VIA2 that overlaps, or comes too close to, the VIA1 of the same net on a cell pin (rule 11.VIA2.S: VIA2 is
+  never stacked on VIA1). It appears with OpenROAD 26Q2 and 26Q4 and, more rarely, with older releases;
+- a notch narrower than the metal spacing inside the MET2 or MET3 of one net (seen with 26Q4: a short MET3 jog
+  next to a VIA2).
+
+`run.sh` therefore keeps the router's DEF as `mult8_route.def` and writes the repaired `mult8.def` with
+`fix_via_stack.py` before the GDS and the SPEF files are made. The script builds the layout with `def2gds.py`,
+moves the VIA2 (or the VIA1, which must stay on its pin) a short straight distance with a MET2/MET3 link back to
+its old place, and fills each notch with a small patch. It keeps a change only if the layout around it gains no
+spacing, notch or contact-clearance error and no short to another net. The rule values come from the OpenROAD
+LEFs and the layer map. When there is nothing to repair, `mult8.def` is an exact copy of `mult8_route.def`; when
+something cannot be repaired, the script stops `run.sh`. The repaired block is checked like any other in
+Chapters 9 to 11, and the ETRI Calibre or Assura deck remains the final check.
 
 ## 9. DRC (magic)
 
@@ -606,7 +634,7 @@ copies the zip's files there (it fills the slew and load of `inv_delay.sp` from 
 | `synthesis/` | `synth.tcl` | 5 |
 | `simulation/` | `gate_sim.ys`, `vcd_compare.py`, `inv_delay.sp` | 6, 12 |
 | `timing/` | `sta.tcl` | 7, 11 |
-| `pnr/` | `pnr.tcl`, `def2gds.py`, `def2spef.py` | 8 |
+| `pnr/` | `pnr.tcl`, `fix_via_stack.py`, `def2gds.py`, `def2spef.py` | 8 |
 | `verification/` | `magic_nand2.tcl`, `magic_block.tcl`, `verilog2spice.py`, `netgen_block.tcl` | 9, 10 |
 | `view/` | `klayout_view.py` | 13 |
 | `.` | `run.sh`, `install.sh` | 1.2 |

@@ -282,6 +282,9 @@ done
 ```bash
 $OPENROAD -no_init -exit pnr.tcl > pnr.log
 G=../../gds/NSPL_0p5um_Digital_CMOS_2P3M_5V_V1p1_12T_std
+cp mult8.def mult8_route.def
+python3 fix_via_stack.py mult8_route.def mult8.def ../../openroad/etri05_tech_openroad.lef \
+  ../../openroad/etri05_std_openroad.lef $G.gds $G.layermap mult8
 python3 def2gds.py mult8.def ../../openroad/etri05_tech_openroad.lef ../../openroad/etri05_std_openroad.lef \
   $G.gds $G.layermap mult8 mult8.gds
 for c in typical best worst; do
@@ -289,12 +292,14 @@ for c in typical best worst; do
 done
 ```
 
-`pnr.tcl`은 합성한 넷리스트 `mult8.yosys.v`를 읽고, 보조 스크립트 두 개가 그 DEF를 GDS와 SPEF로 바꿉니다.
+`pnr.tcl`은 합성한 넷리스트 `mult8.yosys.v`를 읽고, `fix_via_stack.py`가 그 DEF를 수리하며(8.5), 나머지 보조
+스크립트 두 개가 DEF를 GDS와 SPEF로 바꿉니다.
 만들어지는 파일은 다음과 같습니다.
 
 | 파일 | 만드는 것 | 내용 |
 |---|---|---|
-| `mult8.def` | `pnr.tcl` | 배치·배선을 마친 블록: 다이, 행, 셀 위치, 배선과 비아 전부 |
+| `mult8.def` | `pnr.tcl`, `fix_via_stack.py` | 배치·배선을 마친 블록: 다이, 행, 셀 위치, 배선과 비아 전부 (8.5의 수리 후) |
+| `mult8_route.def` | `pnr.tcl` | 배선기가 쓴 그대로의 블록 (수리 전) |
 | `mult8_pnr.v` | `pnr.tcl` | P&R 후 넷리스트: 합성한 셀, 클록 트리·hold 버퍼, 필러 |
 | `route_drc.rpt` | `pnr.tcl` | 상세 배선기가 남긴 규칙 위반 (없으면 빈 파일) |
 | `pnr.log` | `pnr.tcl` | OpenROAD 로그. 마지막에 세 코너의 슬랙과 배선 위반 수가 나옴 |
@@ -315,7 +320,8 @@ OpenROAD는 GDS를 직접 쓰지 않습니다. `def2gds.py`(KLayout Python 모�
 
 - **읽기.** OpenROAD용 기술·셀 LEF(8.3), 세 코너의 Liberty(TT, SS 4.5 V 85 °C, FF 5.5 V −40 °C. 이름은
   `tt`, `ss`, `ff`), 넷리스트, 제약 조건, 세 RC 코너의 배선 RC(`openroad/etri05_rc_corners.tcl`: TT에는
-  typical, SS에는 worst, FF에는 best RC)를 읽습니다.
+  typical, SS에는 worst, FF에는 best RC)를 읽습니다. OpenROAD 26Q2까지는 `define_corners`로 코너를 정하고,
+  그 뒤 버전(26Q4)은 이를 `define_scene`으로 바꿨습니다. 스크립트는 설치된 OpenROAD에 있는 쪽을 씁니다.
 - **평면 배치.** `initialize_floorplan`은 셀 사용률 {{or_util}} %가 되도록 `core` 사이트(라이브러리 셀 높이)
   행으로 정사각형 코어를 만들고, 전원 링을 놓을 {{or_core_space}} µm 여백을 둡니다. `make_tracks`는 기술 LEF의
   피치로 배선 격자를 깔고, `place_pins`는 입출력 핀 34개를 경계에 나눠 놓습니다.
@@ -333,6 +339,9 @@ OpenROAD는 GDS를 직접 쓰지 않습니다. `def2gds.py`(KLayout Python 모�
 - **필러.** `filler_placement`가 빈 사이트를 `FILLX*`로 채워 웰과 레일이 끊기지 않게 합니다.
 - **배선.** `global_route`가 넷마다 대략의 격자 경로를 정하고, `detailed_route`가 MET2(세로)와 MET3(가로)에
   정확한 배선과 비아를 그립니다. MET1은 셀 내부용으로 남기고, 핀에는 핀의 MET1 위에 VIA1을 내려 접근합니다.
+  배선 층 범위는 `set_routing_layers`로 한 번 정합니다. OpenROAD 26Q2 이후 버전은 이 값을 상세 배선에도 쓰고
+  `detailed_route`의 예전 `-bottom_routing_layer`/`-top_routing_layer` 옵션을 주면 멈춥니다. 그 전 버전은 이
+  옵션이 있어야 MET1을 배선에 쓰지 않으므로, 스크립트는 옵션을 받는 `detailed_route`에만 넘깁니다.
 - **결과.** 코너별 슬랙(전역 배선으로 추정한 배선)을 출력하고 DEF와 넷리스트를 씁니다.
 
 ### 8.3 OpenROAD용으로 만든 LEF 두 개
@@ -390,6 +399,23 @@ DEF는 같은 레이아웃을 글로 적은 것입니다. 다이, 행, 배치된
 
 OpenROAD 자체 화면으로 보려면 `$OPENROAD -gui`를 실행하고 Tcl 콘솔에서 `read_lef …; read_def mult8.def`
 (8.3의 LEF 두 개)를 입력합니다.
+
+### 8.5 배선 후 수리 (`fix_via_stack.py`)
+
+OpenROAD 상세 배선기는 자체 보고서(`route_drc.rpt`)에는 나오지 않지만 ETRI DRC 규칙이 금지하는 오류 두 가지를
+남길 수 있습니다.
+
+- 셀 핀 위 같은 넷의 VIA1과 겹치거나 너무 가까운 VIA2 (규칙 11.VIA2.S: VIA2는 VIA1 위에 쌓을 수 없음).
+  OpenROAD 26Q2와 26Q4에서 나오고, 그 전 버전에서도 드물게 나옵니다.
+- 한 넷의 MET2·MET3 안에 금속 간격보다 좁은 홈 (26Q4에서 VIA2 옆의 짧은 MET3 꺾임).
+
+그래서 `run.sh`는 배선기가 쓴 DEF를 `mult8_route.def`로 남기고, GDS와 SPEF를 만들기 전에 `fix_via_stack.py`로
+수리한 `mult8.def`를 씁니다. 스크립트는 `def2gds.py`로 레이아웃을 만든 뒤, VIA2(또는 핀 위에 머무는 범위에서
+VIA1)를 짧게 직선으로 옮기고 원래 자리까지 MET2·MET3 연결선을 잇습니다. 홈은 작은 사각형으로 메웁니다. 주변
+레이아웃에 간격·홈·컨택 간격 오류나 다른 넷과의 단락이 새로 생기지 않을 때만 변경을 채택합니다. 규칙값은
+OpenROAD용 LEF와 레이어맵에서 읽습니다. 고칠 것이 없으면 `mult8.def`는 `mult8_route.def`와 똑같고, 고치지 못한
+것이 남으면 스크립트가 `run.sh`를 멈춥니다. 수리한 블록은 9–11장에서 다른 결과와 똑같이 검사하며, 최종 판정은
+ETRI Calibre 또는 Assura 덱입니다.
 
 ## 9. DRC (magic)
 
@@ -602,7 +628,7 @@ KLayout Python 모듈로 만든 것입니다(`python3 klayout_view.py`).
 | `synthesis/` | `synth.tcl` | 5 |
 | `simulation/` | `gate_sim.ys`, `vcd_compare.py`, `inv_delay.sp` | 6, 12 |
 | `timing/` | `sta.tcl` | 7, 11 |
-| `pnr/` | `pnr.tcl`, `def2gds.py`, `def2spef.py` | 8 |
+| `pnr/` | `pnr.tcl`, `fix_via_stack.py`, `def2gds.py`, `def2spef.py` | 8 |
 | `verification/` | `magic_nand2.tcl`, `magic_block.tcl`, `verilog2spice.py`, `netgen_block.tcl` | 9, 10 |
 | `view/` | `klayout_view.py` | 13 |
 | `.` | `run.sh`, `install.sh` | 1.2 |

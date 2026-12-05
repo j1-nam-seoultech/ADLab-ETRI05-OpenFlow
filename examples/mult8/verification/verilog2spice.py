@@ -38,5 +38,5 @@ for cell, inst, conns in re.findall(r"^\s*(\w+)\s+(\\?\S+)\s*\((.*?)\);", body, 
     pins = dict((p, net(n)) for p, n in re.findall(r"\.(\w+)\s*\(\s*([^()]*?)\s*\)", conns))
     pins.setdefault("VDD", "VDD")
     pins.setdefault("VSS", "VSS")
-    print(f"X{net(inst)} " + " ".join(pins.get(p, "NC_" + p) for p in order[cell]) + f" {cell}")
+    print(f"X{net(inst)} " + " ".join(pins.get(p, "NC_" + net(inst) + "_" + p) for p in order[cell]) + f" {cell}")
 print(".ends")

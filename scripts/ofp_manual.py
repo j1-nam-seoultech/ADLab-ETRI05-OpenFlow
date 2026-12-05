@@ -322,9 +322,14 @@ def waveform_png(vcd: Path, out: Path, signals=("clk", "rst_n", "en", "q", "carr
     """Digital waveform of the top-level signals of a VCD file."""
     from PIL import Image, ImageDraw
     import importlib.util
+    import sys
     spec = importlib.util.spec_from_file_location("vcdc", vcd.parent / "vcd_compare.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True   # no __pycache__ in the example folder
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = keep
     trace = mod.read_vcd(str(vcd))
     t_end = t_end or trace[-1][0]
     W, H, left, row = 1400, 70 + 70 * len(signals), 150, 70

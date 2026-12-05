@@ -6,10 +6,16 @@ set_thread_count 4
 # read: OpenROAD copies of the LEFs (see the guide, 8.3), three timing corners, netlist, constraints, wire RC
 read_lef $P/openroad/etri05_tech_openroad.lef
 read_lef $P/openroad/etri05_std_openroad.lef
-define_corners tt ss ff
-read_liberty -corner tt ${L}_tt.lib
-read_liberty -corner ss ${L}_ss_4p50v_85c.lib
-read_liberty -corner ff ${L}_ff_5p50v_m40c.lib
+# timing corners: OpenROAD up to 26Q2 uses define_corners + read_liberty -corner; newer OpenROAD (OpenSTA scenes)
+# reads the libraries first and names each corner with define_scene. The corner names are the same in both.
+set libs [list tt ${L}_tt.lib ss ${L}_ss_4p50v_85c.lib ff ${L}_ff_5p50v_m40c.lib]
+if {[info commands define_corners] ne ""} {
+  define_corners {*}[dict keys $libs]
+  dict for {c f} $libs { read_liberty -corner $c $f }
+} else {
+  dict for {c f} $libs { read_liberty $f }
+  dict for {c f} $libs { define_scene $c -liberty $f }
+}
 read_verilog mult8.yosys.v
 link_design mult8
 read_sdc mult8.sdc
@@ -61,13 +67,25 @@ check_placement
 # routing on MET2 (vertical) and MET3 (horizontal); MET1 stays inside the cells
 set_routing_layers -signal MET2-MET3 -clock MET2-MET3
 global_route
-detailed_route -output_drc route_drc.rpt -bottom_routing_layer MET2 -top_routing_layer MET3 -verbose 1
+# Newer OpenROAD (e.g. 26Q2) takes the detailed-routing range from set_routing_layers and rejects the two layer options
+# of detailed_route (DRT-0509); older builds ignore set_routing_layers there and would also route on MET1, so they
+# get the options. The report path is set once for the router and the count below.
+set drt_layers {-bottom_routing_layer MET2 -top_routing_layer MET3}
+if {[catch {info body detailed_route} b] || [string match {*deprecated*set_routing_layers*} $b]} { set drt_layers {} }
+set route_drc_report route_drc.rpt
+file mkdir [file dirname $route_drc_report]
+detailed_route -output_drc $route_drc_report -verbose 1 {*}$drt_layers
 
 # results
 estimate_parasitics -global_routing
+set k [expr {[info commands define_corners] ne "" ? "-corner" : "-scene"}]
 foreach c {tt ss ff} {
-  puts "corner $c: worst setup slack [format %.3f [worst_slack -max -corner $c]], worst hold slack [format %.3f [worst_slack -min -corner $c]]"
+  puts "corner $c: worst setup slack [format %.3f [worst_slack -max $k $c]], worst hold slack [format %.3f [worst_slack -min $k $c]]"
 }
-puts "route violations [llength [regexp -all -inline {violation type} [read [open route_drc.rpt]]]]"
+set n 0
+if {[file exists $route_drc_report]} {
+  set f [open $route_drc_report]; set n [llength [regexp -all -inline {violation type} [read $f]]]; close $f
+}
+puts "route violations $n"
 write_def mult8.def
 write_verilog mult8_pnr.v

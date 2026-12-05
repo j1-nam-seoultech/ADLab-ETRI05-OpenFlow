@@ -11,7 +11,7 @@ own package build.
 | `synthesis/` | `synth.tcl` | Yosys synthesis onto the ETRI 12T cells (ch. 5) |
 | `simulation/` | `gate_sim.ys`, `vcd_compare.py`, `inv_delay.sp.in` | gate-level simulation, waveform compare, INVX1 delay testbench template (ch. 6, 12) |
 | `timing/` | `sta.tcl` | OpenSTA script, before and after layout (ch. 7, 11) |
-| `pnr/` | `pnr.tcl`, `def2gds.py`, `def2spef.py` | OpenROAD place and route, DEF to GDS, DEF to SPEF (ch. 8, 11.1) |
+| `pnr/` | `pnr.tcl`, `fix_via_stack.py`, `def2gds.py`, `def2spef.py` | OpenROAD place and route, post-route via/notch repair, DEF to GDS, DEF to SPEF (ch. 8, 11.1) |
 | `verification/` | `magic_nand2.tcl`, `magic_block.tcl`, `verilog2spice.py`, `netgen_block.tcl` | magic DRC/extraction of a cell and of the block, netgen block LVS (ch. 9, 10) |
 | `view/` | `klayout_view.py` | layout pictures with the KLayout Python module (ch. 13) |
 | `.` | `run.sh`, `install.sh` | the whole flow in 12 steps; copy into a package |
@@ -19,8 +19,8 @@ own package build.
 ## Run
 
 ```bash
-./install.sh /path/to/ETRI05_12T_openflow_v1.2
-cd /path/to/ETRI05_12T_openflow_v1.2/examples/mult8
+./install.sh /path/to/ETRI05_12T_openflow_v1.3
+cd /path/to/ETRI05_12T_openflow_v1.3/examples/mult8
 ./run.sh
 ```
 

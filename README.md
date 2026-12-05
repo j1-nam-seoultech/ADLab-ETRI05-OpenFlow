@@ -16,7 +16,7 @@ licensees.
 
 ## What you get
 
-Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.2/` and a zip of it:
+Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.3/` and a zip of it:
 
 | Folder | Content |
 |---|---|
@@ -38,7 +38,10 @@ Running the builder on the ETRI PDK writes `build/ETRI05_12T_openflow_v1.2/` and
 - Python ≥ 3.10 with `pip install -r requirements.txt` (KLayout Python module, reportlab, pypdf, Pillow)
 - on `PATH` (or via `OFP_YOSYS`, `OFP_STA`, `OFP_MAGIC`, `OFP_NETGEN`, `OFP_NGSPICE`, `OFP_OPENROAD`):
   Yosys, OpenSTA (`sta`), magic 8.3, netgen 1.5, ngspice, OpenROAD (a prebuilt binary installs without
-  admin rights: `conda create -y -p $HOME/tools/openroad-env -c litex-hub -c conda-forge openroad`)
+  admin rights: `conda create -y -p $HOME/tools/openroad-env -c litex-hub -c conda-forge openroad`). The
+  example flow is tested with OpenROAD from 2022 (`f12e2f474`) and 2024 (`2.0-12381`) to 26Q2 (`26Q2-1164`) and
+  26Q4 (`26Q4-2853`); `pnr.tcl` adapts to the version, and `fix_via_stack.py` repairs the VIA2-on-VIA1 stacks
+  and narrow same-net notches that the detailed router leaves without reporting them
 - optional: ADLab Sim (AD Lab's design environment, `--adlab-root`) to place and route the example and
   export DEF; without it that step is skipped
 
@@ -49,7 +52,7 @@ python3 scripts/build_package.py --pdk /path/to/ETRI_500nm --jobs 44
 ```
 
 The first run takes about an hour with `--jobs 44` (the 25-PVT characterization runs several hundred thousand short ngspice
-simulations in parallel); it is cached in `build/corner_cache/` and later runs take a few minutes. Results: `build/ETRI05_12T_openflow_v1.2/README.md`.
+simulations in parallel); it is cached in `build/corner_cache/` and later runs take a few minutes. Results: `build/ETRI05_12T_openflow_v1.3/README.md`.
 
 ## What the builder checks
 

@@ -34,6 +34,12 @@ echo "== 8 place and route (OpenROAD)"
 if command -v "$OPENROAD" > /dev/null 2>&1 && [ -f ../../openroad/etri05_rc_corners.tcl ]; then
   $OPENROAD -no_init -exit pnr.tcl > pnr.log 2>&1
   grep -E "^(corner|route violations)" pnr.log
+  # post-route repair: the OpenROAD router can leave a same-net VIA2 on or next to a pin-access VIA1, or a narrow
+  # same-net MET2/MET3 notch (the foundry deck forbids both, the router's own check misses them); stops the run if
+  # one is left. mult8_route.def = router output
+  cp mult8.def mult8_route.def
+  $PYTHON fix_via_stack.py mult8_route.def mult8.def ../../openroad/etri05_tech_openroad.lef \
+    ../../openroad/etri05_std_openroad.lef $G.gds $G.layermap mult8
   $PYTHON def2gds.py mult8.def ../../openroad/etri05_tech_openroad.lef ../../openroad/etri05_std_openroad.lef \
     $G.gds $G.layermap mult8 mult8.gds
   for c in typical best worst; do

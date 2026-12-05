@@ -295,6 +295,9 @@ du silicium lent à 4,5 V et 85 °C. Les fils sont encore idéaux ici ; le chapi
 ```bash
 $OPENROAD -no_init -exit pnr.tcl > pnr.log
 G=../../gds/NSPL_0p5um_Digital_CMOS_2P3M_5V_V1p1_12T_std
+cp mult8.def mult8_route.def
+python3 fix_via_stack.py mult8_route.def mult8.def ../../openroad/etri05_tech_openroad.lef \
+  ../../openroad/etri05_std_openroad.lef $G.gds $G.layermap mult8
 python3 def2gds.py mult8.def ../../openroad/etri05_tech_openroad.lef ../../openroad/etri05_std_openroad.lef \
   $G.gds $G.layermap mult8 mult8.gds
 for c in typical best worst; do
@@ -302,12 +305,13 @@ for c in typical best worst; do
 done
 ```
 
-`pnr.tcl` prend la netlist synthétisée `mult8.yosys.v` ; les deux scripts d'aide transforment son DEF en GDS
-et en fichiers SPEF. Ensemble, ils écrivent :
+`pnr.tcl` prend la netlist synthétisée `mult8.yosys.v` ; `fix_via_stack.py` répare son DEF (8.5), et les deux
+autres scripts d'aide transforment le DEF en GDS et en fichiers SPEF. Ensemble, ils écrivent :
 
 | Fichier | Écrit par | Contenu |
 |---|---|---|
-| `mult8.def` | `pnr.tcl` | le bloc placé et routé : puce, rangées, position de chaque cellule, chaque fil et chaque via |
+| `mult8.def` | `pnr.tcl`, `fix_via_stack.py` | le bloc placé et routé : puce, rangées, position de chaque cellule, chaque fil et chaque via (après la réparation de 8.5) |
+| `mult8_route.def` | `pnr.tcl` | le même bloc tel que le routeur l'a écrit, avant la réparation |
 | `mult8_pnr.v` | `pnr.tcl` | la netlist après P&R : les cellules synthétisées, les tampons de l'arbre d'horloge et de hold, et les cellules de remplissage |
 | `route_drc.rpt` | `pnr.tcl` | violations de règles laissées par le routeur détaillé (vide s'il n'y en a pas) |
 | `pnr.log` | `pnr.tcl` | le journal d'OpenROAD, qui se termine par la marge dans les trois coins et le nombre de violations de routage |
@@ -331,7 +335,8 @@ Sur un PC de bureau, l'étape entière prend quelques minutes, surtout pour le r
 - **Lecture.** Les copies OpenROAD des LEF technologique et des cellules (8.3), les fichiers Liberty de trois
   coins (TT, SS 4,5 V 85 °C, FF 5,5 V −40 °C, nommés `tt`, `ss`, `ff`), la netlist, les contraintes et le RC
   des fils des trois coins RC (`openroad/etri05_rc_corners.tcl` : RC typique avec TT, pire avec SS, meilleur
-  avec FF).
+  avec FF). Jusqu'à 26Q2, OpenROAD définit les coins avec `define_corners` ; les versions suivantes (26Q4)
+  l'ont remplacé par `define_scene`, et le script utilise celui que l'OpenROAD installé possède.
 - **Plan de masse.** `initialize_floorplan` crée un cœur carré pour {{or_util}} % d'occupation par les
   cellules, fait de rangées du site `core` (la hauteur de cellule de la bibliothèque), avec {{or_core_space}} µm
   autour pour l'anneau d'alimentation. `make_tracks` pose la grille de routage à partir des pas du LEF
@@ -354,7 +359,11 @@ Sur un PC de bureau, l'étape entière prend quelques minutes, surtout pour le r
   rails soient continus.
 - **Routage.** `global_route` affecte chaque net à une grille grossière ; `detailed_route` trace les fils et
   vias exacts sur MET2 (vertical) et MET3 (horizontal). MET1 est laissé aux cellules : le routeur atteint une
-  broche par un VIA1 posé sur le MET1 de la broche.
+  broche par un VIA1 posé sur le MET1 de la broche. La plage de couches est fixée une seule fois par
+  `set_routing_layers`. À partir de 26Q2, OpenROAD la reprend pour le routage détaillé et s'arrête sur les
+  anciennes options `-bottom_routing_layer`/`-top_routing_layer` de `detailed_route` ; les versions antérieures
+  en ont encore besoin (sans elles, elles routent aussi sur MET1), donc le script ne les passe qu'à un
+  `detailed_route` qui les accepte.
 - **Résultats.** Les marges sont affichées par coin (fils estimés à partir du routage global), puis le DEF et
   la netlist sont écrits.
 
@@ -415,6 +424,27 @@ et les segments routés (`MET2 ( x y ) ( * y2 )` : un fil MET2 vertical, `*` ré
 
 Pour voir le bloc dans le visualiseur propre à OpenROAD : `$OPENROAD -gui`, puis dans sa console Tcl
 `read_lef …; read_def mult8.def` (les deux fichiers LEF de 8.3).
+
+### 8.5 Réparation après le routage (`fix_via_stack.py`)
+
+Le routeur détaillé d'OpenROAD peut laisser deux sortes d'erreurs que son propre rapport (`route_drc.rpt`) ne
+liste pas, mais que les règles DRC ETRI interdisent :
+
+- un VIA2 qui chevauche, ou approche de trop près, le VIA1 du même net sur une broche de cellule (règle
+  11.VIA2.S : un VIA2 n'est jamais empilé sur un VIA1). Cela arrive avec OpenROAD 26Q2 et 26Q4 et, plus
+  rarement, avec les versions antérieures ;
+- une encoche plus étroite que l'espacement du métal à l'intérieur du MET2 ou du MET3 d'un même net (vue avec
+  26Q4 : un court décroché MET3 à côté d'un VIA2).
+
+`run.sh` garde donc le DEF du routeur sous le nom `mult8_route.def` et écrit le `mult8.def` réparé avec
+`fix_via_stack.py` avant de produire le GDS et les fichiers SPEF. Le script construit le dessin avec
+`def2gds.py`, déplace le VIA2 (ou le VIA1, qui doit rester sur sa broche) d'une courte distance en ligne droite
+avec une liaison MET2/MET3 vers son ancienne place, et comble chaque encoche par un petit rectangle. Il ne garde
+une modification que si le dessin autour ne gagne aucune erreur d'espacement, d'encoche ou de distance au
+contact, ni de court-circuit avec un autre net. Les valeurs des règles viennent des LEF OpenROAD et de la table
+des couches. S'il n'y a rien à réparer, `mult8.def` est une copie exacte de `mult8_route.def` ; si quelque chose
+ne peut pas être réparé, le script arrête `run.sh`. Le bloc réparé est vérifié comme les autres aux chapitres 9
+à 11, et le jeu de règles Calibre ou Assura d'ETRI reste la vérification finale.
 
 ## 9. DRC (magic)
 
@@ -626,7 +656,7 @@ de `inv_delay.sp` à partir de votre Liberty TT).
 | `synthesis/` | `synth.tcl` | 5 |
 | `simulation/` | `gate_sim.ys`, `vcd_compare.py`, `inv_delay.sp` | 6, 12 |
 | `timing/` | `sta.tcl` | 7, 11 |
-| `pnr/` | `pnr.tcl`, `def2gds.py`, `def2spef.py` | 8 |
+| `pnr/` | `pnr.tcl`, `fix_via_stack.py`, `def2gds.py`, `def2spef.py` | 8 |
 | `verification/` | `magic_nand2.tcl`, `magic_block.tcl`, `verilog2spice.py`, `netgen_block.tcl` | 9, 10 |
 | `view/` | `klayout_view.py` | 13 |
 | `.` | `run.sh`, `install.sh` | 1.2 |

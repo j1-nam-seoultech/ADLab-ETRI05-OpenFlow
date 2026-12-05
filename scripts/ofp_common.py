@@ -79,7 +79,7 @@ TOOLS = {
 }
 
 PKG_NAME = "ETRI05_12T_openflow"
-PKG_VERSION = "1.2"
+PKG_VERSION = "1.3"
 LIB_SHORT = "etri05_12t"
 
 # Cell families (for documentation ordering and descriptions)
