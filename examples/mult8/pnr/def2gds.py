@@ -2,6 +2,7 @@
 """Write the routed DEF as GDS with the KLayout Python module (pip install klayout): routing and vias from the
 DEF, cell layouts from the package GDS, layer numbers from the package layer map.
 usage: python3 def2gds.py <block.def> <tech.lef> <cells.lef> <cells.gds> <layermap> <top> <out.gds>"""
+import os
 import re
 import sys
 import klayout.db as db
@@ -14,7 +15,7 @@ for line in open(lmap, encoding="utf-8", errors="replace"):
         nums[t[0]] = (int(t[2]), int(t[3]))
 # KLayout LEF/DEF map file: every purpose of a routing or cut layer (wires, special wires, pins, vias)
 # goes to that layer's drawing layer, pin names to its text layer; obstructions and outlines are not written
-mapfile = out + ".map"
+mapfile = os.path.abspath(out + ".map")   # absolute: KLayout resolves a relative map path from the DEF folder
 with open(mapfile, "w") as f:
     for name in ("MET1", "VIA1", "MET2", "VIA2", "MET3"):
         ln, dt = nums[name]
